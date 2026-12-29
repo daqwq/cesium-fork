@@ -1,4 +1,24 @@
-# Changelog（Cesium 26.4 / 26.4.1 移植修复版）
+# Changelog / 更新日志
+
+Cesium Fork 各版本与仓库的主要更新记录（最新在前）。安装与使用见 [USAGE.md](USAGE.md)，预构建文件见 [GitHub Releases](https://github.com/daqwq/cesium-fork/releases)。
+
+## 版本索引
+
+| Minecraft | 模组版本 | Release |
+|---|---|---|
+| **26.4.1** | `0.3.17+26.4.1` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4.1) |
+| **26.4** | `0.3.17+26.4` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4) |
+| **26.3** | `0.3.17+26.3` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.3) |
+| **26.2** | `0.3.17+26.2` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2) |
+| **26.1.2** | `0.3.17+26.1.2` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2) |
+
+## 仓库维护记录
+
+### 2026-12-29 — 首次发布到 GitHub
+
+- 公开 `daqwq/cesium-fork`：`main` 分支（README / USAGE / LICENSE / CHANGELOG / `docs/` 移植记录）与 4 个源码分支（`mc/26.4`、`mc/26.3`、`mc/26.2`、`mc/26.1.2`）。
+- 发布 5 个版本标签与 GitHub Releases：`0.3.17+26.4.1`、`0.3.17+26.4`、`0.3.17+26.3`、`0.3.17+26.2`、`0.3.17+26.1.2`；每个 Release 附主 jar、`-sources.jar`、`-release.zip` 与 `SHA256SUMS.txt`。
+- 汇总本 `CHANGELOG.md`；后续每次版本更新按同流程自动写入更新日志、推送源码分支/标签并更新 GitHub Release。
 
 ## 0.3.17+26.4.1（2026-12-29，R58）
 
@@ -13,9 +33,20 @@
 - 构建：Fabric Loom 升级到 1.20.2（旧 1.20.0-alpha.31 无法解析 26.4 的 `*-mojang` 库版本）；编译目标 Minecraft 26.4.1，`fabric.mod.json` 依赖声明 `minecraft >=26.4 <26.5`。
 - 验证：Mixin 静态核对 146 项 0 失败（26.4.1 与 26.4 两份字节码）；7 个无头探针 198 断言 0 失败；26.4.1 官方服务端 9 场景 32/32；26.4 官方服务端实机兼容（auto_convert、启动、dbverify PASS）；26.4.1 真客户端 GUI 验证通过（26.4 世界进入、F3 新调试屏 Cesium 统计、编辑世界维护菜单、GUI 转换任务、中英文拒开页、26.3 世界升级打开、players.db 保存、dbverify PASS）。
 
----
+## 0.3.17+26.4（2026-12-29，R58，初版）
 
-## 0.3.17+26.3（2026-12-27，R57，26.3 线最新）
+- 适配 Minecraft 26.4 / 26.4.1（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API；**同一个 jar 同时兼容 26.4 与 26.4.1**，两版目标类字节码签名一致）。
+- 26.4 接口变化修复：
+  - F3 调试屏改为 DebugScreenEntry / DebugGroup 新体系（旧 `extractLines` 已不存在）：改为在 `DebugScreenOverlay.extractRenderState` 中向左侧优先组 `leftPriority`（`DebugGroupContents`）前置 Cesium 统计行（MixinExtras `@Local`），仍显示在左列顶部。
+  - `ServerLevel` 构造器去掉了末尾的 `long`/`boolean` 参数；`MixinServerLevel` 的 `@Inject` 处理器签名同步更新。
+  - `MinecraftServer.stopServer` 中的 `PlayerList.removeAll()` 改名为 `removeAllForShutdown()`；玩家库关闭注入点同步更新。
+  - `Main.forceUpgrade` 的第 5 个参数由 `RegistryAccess` 改为 `HolderLookup.Provider`；`@WrapOperation` 目标与处理器同步更新。
+  - `Screen.extractRenderState` 改为单参 `(GuiGraphicsExtractor)`（`CesiumTasksScreen` / `CesiumWorkScreen` 同步）；`AbstractWidget.visible` 变为 protected（改用 `setVisible()`）。
+- 构建：Fabric Loom 升级到 1.20.2（旧 1.20.0-alpha.31 无法解析 26.4 的 `*-mojang` 库版本）；编译目标 Minecraft 26.4.1，`fabric.mod.json` 依赖声明 `minecraft >=26.4 <26.5`。
+- 验证：Mixin 静态核对 146 项 0 失败（26.4.1 与 26.4 两份字节码）；7 个无头探针 198 断言 0 失败；26.4.1 官方服务端 9 场景 32/32；26.4 官方服务端实机兼容（auto_convert、启动、dbverify PASS）；26.4.1 真客户端 GUI 验证通过（26.4 世界进入、F3 新调试屏 Cesium 统计、编辑世界维护菜单、GUI 转换任务、中英文拒开页、26.3 世界升级打开、players.db 保存、dbverify PASS）。
+- 说明：本 `0.3.17+26.4` 为 26.4 线初版构建并保留；其版号更新版为 `26.4.1/` 目录的 `0.3.17+26.4.1`（源码逻辑与字节码一致，仅版号元数据更新并正式以 26.4.1 为目标）。
+
+## 0.3.17+26.3（2026-12-27，R57）
 
 - 适配 Minecraft 26.3（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API）。
 - 修复 26.3 接口变化导致的三处运行期问题：
@@ -25,72 +56,15 @@
 - 其余 Mixin 注入点经 26.3 字节码静态核对全部一致；行为与 0.3.17+26.2 相同。
 - 验证：Mixin 静态核对 145 项 0 失败；7 个无头探针 198 断言 0 失败；专用服务器 9 场景 32/32；26.3 真客户端 GUI 验证通过（详细见 `../docs/R57-PORT-263.md`）。
 
----
-
-## 0.3.17+26.2（2026-12-27，R55，26.2 线最新）
+## 0.3.17+26.2（2026-12-27，R55）
 
 - 新增面向使用者的使用说明 `USAGE.md`（分客户端 / 服务端）。
 - 修正专用服务器拒绝启动时的提示措辞：`--cesiumConvertTo` 实际是「启动阶段先转换、然后继续正常启动服务器」，不是「不启动服务器的情况下转换」。
 
-## 0.3.16+26.2（2026-12-27，R54）
+## 0.3.17+26.1.2（2026-12-29，R59）
 
-- 转换性能：Anvil 区域文件的「存在性 + 大小」按区域缓存（原先每条记录 6 次 stat，占单条耗时 39%）。实测 100k 区块回导 25.2 → 8.5 s，1M SSD 回导 282 → 210 s。
-
-## 0.3.15+26.2（2026-12-27，R53）
-
-- 编辑世界页的「Cesium 维护」按钮在控件列表被清空后会自动重新登记（对未来版本的防御）。
-- 专用服务器端到端回归扩展到 9 场景（新增 `--forceUpgrade`、`--recreateRegionFiles` 拒绝、非法 `--cesiumConvertTo` 参数）。
-
-## 0.3.14+26.2（2026-12-27，R52）
-
-- 专用服务器拒开（未转换世界且关闭 `auto_convert`）不再以「意外异常 + crash report + 退出码 0」出现，改为启动前预检、清楚的一行原因 + 处理办法，退出码 1。
-- 压缩数据库失败时，进度不再把出错的单元算作已完成（失败屏「已中止 x / y」的 x 为真实完成数）。
-- 维护界面失败按钮在任务完全停止前不会提前可用。
-
-## 0.3.13+26.2（2026-12-27，R51）
-
-- 已移除数据包/模组遗留的维度目录（主世界/下界/末地之外）被预检拒开时，文案给出两条出路：仍在使用就转换，已移除就备份后删除该目录。
-
-## 0.3.12+26.2（2026-12-26/27，R50）
-
-- 转换 flush 节奏从每 16 条改为每 16,384 条落盘一次（修复百万区块转换在 HDD 上耗时数小时的问题）。
-- 百万区块规模压测：Cesium 存储本体（1M 记录 / 1.28 GB map）写入、连续启停、Compact 缩容全部通过；SSD 上 1M 区块双向转换约 8 分钟。
-
-## 0.3.11+26.2（2026-12-26，R49）
-
-- 客户端进世界预检检查仍在运行的维护任务（`R46C-03`）。
-- 压缩数据库改用不进共享表的独占实例，路径守卫统一解析 junction / 符号链接别名（`R46-06`）。
-- 纯 Fabric Loader（不装 Fabric API）下英文界面不再变中文：`CesiumText` 改为从模组 jar 直读语言文件。
-- F3 Cesium 统计移到左列顶部，小分辨率下不再压血条。
-
-## 0.3.10+26.2（2026-12-26，R48）
-
-- Cesium→Anvil 源库严格只读（MDB_RDONLY），缺子库时直接拒绝，不再自造空子库。
-- 非整扇区对齐的 `.mca` 源文件不再被只读打开撑大，改为跳过并原样保留。
-- 客户端预检补漏（嵌套维度父目录、仅 `.converting` 标记目录）。
-- 压缩后的库重开不再回弹体积（仅新文件预分配 mapSize）。
-- 维护守卫统一绝对路径比较；长 commit / 扩图 / 关库不被 15s 软超时误判。
-
-## 0.3.9+26.2（2026-12-24，R47）
-
-- Anvil→Cesium 跳过并保留的损坏记录，之后做 Cesium→Anvil 导出时不再被 MIRROR 删除（跳过清单 `*.db.skipped`）。
-- 维护工作屏终态标题与失败映射（中文摘要 + 处置 + 原始错误）。
-
-## 0.3.8 及更早（R38–R46）
-
-- 0.3.8：Anvil→Cesium 重转换时 Cesium 目标记录读取抛 Error（如 OOM）不再被吞掉后拿旧 Anvil 快照覆盖，而是中止转换并报错；删除一个未使用的语言键。
-- 0.3.7：`--forceUpgrade` 下世界打不开/目录不可写时不再报成功（exit 1）；配置路径是符号链接时不再替换链接本身；损坏配置备份槽被占用时改用下一个空闲名字；维护/转换任务失败时保留外层上下文。
-- 0.3.6：修复升级失败被吞掉后仍报成功、退出码为 0 的问题；同时修复 `.converting` 标记删除失败不报告、升级失败标志跨 run 残留。
-- 0.3.3–0.3.5：预检维度过滤、lmdbjava 升级到 0.9.4。
-- 0.2.23–0.3.2：早期修复。
-- 0.2.22：上游原始移植。
-
----
-
-## 验证状态
-
-每个版本交付前均跑过对应版本的无头回归探针与专用服务器端到端场景；0.3.17 的最新验证结果：
-
-- 7 个无头探针：198 项断言 0 失败。
-- 专用服务器 9 场景：32/32 通过。
-- 1M 区块 SSD 往返：seed 29.2 s、TO_ANVIL 161.6 s、TO_CESIUM 210 s，全部通过。
+- 适配 Minecraft 26.1.2（2026-04-09 发布；无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API；`fabric.mod.json` 依赖 `minecraft 26.1.2`）。
+- 以 26.2 线 `0.3.17+26.2`（提交 `906c14b`）为源码基线（同一套 0.3.17 移植修复版，含 60+ 轮审计/修复/实测），仅将构建目标改为 Minecraft 26.1.2、版号改为 `0.3.17+26.1.2`（分支 `mc/26.1.2`，提交 `3a9734c`）；26.1.2 与 26.2 在本模组涉及的存储、玩家与界面接口上一致，源码无需修改即可编译通过。
+- 兼容性核对：26.2 源码 vs 26.1.2 客户端字节码的 Mixin 静态核对 20 个 Mixin 145 项 0 失败；26.2 源码 vs 26.3/26.4 的差异不适用于 26.1.2（26.1.2 与 26.2 同为旧版 `getRegionFile(ChunkPos)` 1 参等接口）。
+- 验证：7 个无头回归探针 198 断言 0 失败（26.1.2 classpath，R59）；26.1.2 官方服务端 9 场景 32/32；26.1.2 真客户端 GUI 验证通过（26.1.2 世界进入、编辑世界维护菜单、GUI 转换任务、F3 统计、拒开页、players.db 保存、dbverify PASS）。
+- 注意：26.1.2 的 `ChunkPos` 静态初始化会访问 `BuiltInRegistries`（需要原版 `Bootstrap.bootStrap()` 先行）；无头探针 harness 已用 `e2e/r59/R59BootstrapMain.java` 处理，正常游戏/服务端启动由原版初始化流程完成，不是模组缺陷。

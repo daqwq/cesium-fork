@@ -1,0 +1,121 @@
+package de.yamayaki.cesium.maintenance.tasks;
+
+import de.yamayaki.cesium.CesiumMod;
+import de.yamayaki.cesium.FileHelper;
+import de.yamayaki.cesium.common.lmdb.LMDBInstance;
+import de.yamayaki.cesium.maintenance.AbstractTask;
+import de.yamayaki.cesium.maintenance.WorldInfo;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class DatabaseCompact extends AbstractTask {
+    public DatabaseCompact(final WorldInfo worldInfo) {
+        super("Compact", worldInfo);
+        this.start();
+    }
+
+    @Override
+    protected void runOnPlayerData(final Path storagePath) {
+        // Progress is initialised here: one unit for the player database plus one per dimension, so the screen
+        // does not sit at a meaningless 0 / 0 while a potentially long copy runs. The player database used to be
+        // left out entirely, so it grew the same way the chunk databases did.
+        this.currentElement.set(0);
+        this.totalElements.set(this.dimensionCount() + 1);
+
+        this.compactDatabase(storagePath, "players");
+    }
+
+    @Override
+    protected void runOnDimension(final Path storagePath) {
+        // Progress counts units (player database + dimensions), so every unit the task loop visits has to
+        // advance it - including the ones that are skipped (no Cesium database, or a cancel between two
+        // units). Incrementing only inside the compaction block left a normal world at 1/3 even though the
+        // task had finished.
+        this.compactDatabase(storagePath, "chunks");
+    }
+
+    /**
+     * Compacts one unit ({@code <dbBasePath>/<dbName>.db}) and advances the progress counter.
+     * <p>
+     * Every unit the task loop visits that ends normally advances the counter exactly once, whether it was
+     * compacted or skipped (no database, wrong format, cancel). A unit that FAILS does not count as completed
+     * (R46-18): the failure screen reports "halted (x / y)", and x is now the number of units that really
+     * finished before the failure instead of including the one that broke.
+     */
+    private void compactDatabase(final Path dbBasePath, final String dbName) {
+        this.compactUnit(dbBasePath, dbName);
+        this.currentElement.incrementAndGet();
+    }
+
+    private void compactUnit(final Path dbBasePath, final String dbName) {
+        if (!this.shouldContinue()) {
+            // A cancel between units must not compact (and replace) any further database.
+            return;
+        }
+
+        final Path source = dbBasePath.resolve(CesiumMod.dbFileName(dbName));
+        final Path target = dbBasePath.resolve(dbName + ".copy");
+
+        if (!Files.isRegularFile(source)) {
+            final Path otherFormat = dbBasePath.resolve(CesiumMod.otherDbFileName(dbName));
+
+            if (Files.isRegularFile(otherFormat)) {
+                // Skipping was presented as a successful compaction even though the original file was not
+                // touched. A format mismatch is an error the user must resolve, not a successful no-op.
+                throw new IllegalStateException("Cannot compact " + dbBasePath + ": " + otherFormat.getFileName()
+                        + " exists but the configured format selects " + source.getFileName()
+                        + ". Restore 'disable_compression' or convert the world first.");
+            } else {
+                LOGGER.warn("Skipping compaction of {}, no Cesium database present.", dbBasePath.getFileName());
+            }
+
+            return;
+        }
+
+        // R46-06: compact through an EXCLUSIVE instance that is not published in the shared OPEN_DATABASES
+        // table. The task may only run while the world is provably closed (MaintenanceGuard refuses a task
+        // over any open database), so this is the sole holder - and closing it can never tear an environment
+        // out from under a world opened from another path spelling.
+        final LMDBInstance lmdb = dbName.equals("chunks")
+                ? CesiumMod.openWorldDBExclusive(dbBasePath)
+                : CesiumMod.openPlayerDBExclusive(dbBasePath);
+
+        try {
+            // mdb_env_copy refuses to write into an existing path. A previous run that crashed between the copy and
+            // the atomic replace would leave "<name>.copy" behind and make every later attempt fail with
+            // InvalidCopyDestination, so clear it first.
+            Files.deleteIfExists(target);
+
+            lmdb.copyTo(target);
+            lmdb.close();
+
+            if (lmdb.closeFlushFailed()) {
+                // The copy succeeded, but staged changes could not be committed - do not replace the original
+                // with a database that is missing them.
+                throw new IllegalStateException("Could not commit staged changes before compacting " + source.getFileName());
+            }
+
+            FileHelper.atomicReplace(target, source);
+        } catch (final Throwable t) {
+            throw new RuntimeException("Failed to compact " + source.getFileName() + ".", t);
+        } finally {
+            if (!lmdb.closed()) {
+                try {
+                    lmdb.close();
+                } catch (final Throwable closeException) {
+                    // A failing close here must not mask the original error that is already propagating.
+                    LOGGER.warn("Failed to close the Cesium database after compaction", closeException);
+                }
+            }
+
+            // Never leave a stale copy behind, it would break the next run.
+            try {
+                Files.deleteIfExists(target);
+            } catch (final IOException deleteException) {
+                LOGGER.warn("Could not remove the temporary compaction copy {}", target, deleteException);
+            }
+        }
+    }
+}

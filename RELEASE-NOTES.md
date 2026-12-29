@@ -19,7 +19,7 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 | Fabric Loader | **≥ 0.20.1** |
 | Java | **25** |
 | Fabric API | **不需要** |
-| 不兼容 | moonrise、c2me |
+| 不兼容 | moonrise（**已兼容 C2ME-fabric**，见 26.1 适配内容） |
 
 客户端与专用服务器使用**同一个 jar**。安装 / 转换 / 切换配置前请先备份世界。
 
@@ -27,8 +27,8 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 文件 | 用途 | SHA-256 |
 |---|---|---|
-| `cesium-fabric-0.3.17+26.1.jar` | 安装到客户端或服务器 `mods/`（仅 Minecraft 26.1） | `86ec822aa00d7b1957420411d339efee5bc35253da42419f41de8a9ab03a728b` |
-| `cesium-fabric-0.3.17+26.1-sources.jar` | 源码包，仅供查看代码 / 调试 | `7980ad71e521719c75a182afd0d7c87b7dd180bafd21940115aecb378a160d89` |
+| `cesium-fabric-0.3.17+26.1.jar` | 安装到客户端或服务器 `mods/`（仅 Minecraft 26.1） | `7bb64ece5941eb147455c62d8444cfab9a5a485456daef9f4ec9181a081ede6e` |
+| `cesium-fabric-0.3.17+26.1-sources.jar` | 源码包，仅供查看代码 / 调试 | `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1` |
 | `cesium-fabric-0.3.17+26.1-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
 
 校验方式：
@@ -45,18 +45,19 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.1.jar SHA256` 对照�
 4. **把已有世界转成 Cesium**：
    - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
    - 专用服务器：默认 `auto_convert=true` 会在启动时自动转换（日志会显示转换进度和 `World conversion finished successfully`）。
-5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1 / 26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 
 ## 26.1 适配内容（本版）
 
-- **适配 Minecraft 26.1**：基于 26.1.1 线 `0.3.17+26.1.1`（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `0.3.17+26.1.2` / `3a9734c`，再往前为 26.2 线 `906c14b`）的 0.3.17 移植修复版源码，仅将构建目标改为 Minecraft 26.1、版号改为 `0.3.17+26.1`（分支 `mc/26.1`，提交 `3e911a3`；`fabric.mod.json` 依赖 `minecraft 26.1`）。
+- **适配 Minecraft 26.1**：基于 26.1.1 线 `0.3.17+26.1.1`（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `0.3.17+26.1.2` / `3a9734c`，再往前为 26.2 线 `906c14b`）的 0.3.17 移植修复版源码，仅将构建目标改为 Minecraft 26.1、版号改为 `0.3.17+26.1`（分支 `mc/26.1`，提交 `1302638`；`fabric.mod.json` 依赖 `minecraft 26.1`）。
 - 26.1 与 26.1.1 接口一致（`RegionFileStorage.getRegionFile(ChunkPos)` 1 参等），源码无需修改即可编译通过；静态 Mixin 核对 20 个 Mixin 145 项 0 失败。
 - **功能与修复/优化内容与 0.3.17+26.1.1 / 0.3.17+26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 完全一致**：交付根目录统一的使用说明 `USAGE.md` 与全部修复内容原样继承。
-- **实测**：7 个探针 198 断言 0 失败、26.1 官方服务端 9 场景 32/32、26.1 真客户端 GUI 验证通过。
+- **兼容 C2ME-fabric（R63，2026-12-30）**：移除 `breaks: c2me`，新增可选 C2ME 兼容 mixin/plugin（仅检测到 C2ME 时启用）。C2ME 接管 IOWorker 时，区块/POI/实体读写仍全部走 Cesium LMDB，并关闭 C2ME 的闲置原版 RegionFileStorage 后端，不读写 `.mca`；未装 C2ME 时行为不变。实测 C2ME 0.3.7-alpha（dev/26.1.0 分支构建）与 0.4.0-beta.1.0 均可同时加载。
+- **实测**：7 个探针 198 断言 0 失败、26.1 官方服务端 9 场景 32/32（无 C2ME 与同装 C2ME 均通过）、26.1 真客户端 GUI 验证通过（含同装 C2ME 复测）；C2ME 实验 raw chunk serializer 路径、方块/实体跨重启持久化与 dbverify 均通过。
 
 ## 继承自 26.x 线的最新亮点（0.3.17）
 
-- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1 / 26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 - 转换性能：`AnvilData` 按区域文件缓存「存在性 + 大小」探测（100k 区块 Anvil → Cesium 回导从约 25 s 降到约 8.5 s）。
 - 专用服务器拒开改为启动前预检、清楚的一行原因 + 处理办法、退出码 1；压缩失败不把出错单元算作完成。
 - 转换 flush 节奏从每 16 条改为每 16,384 条落盘一次（修复百万区块转换在 HDD 上耗时数小时的问题）。
@@ -76,6 +77,7 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.1.jar SHA256` 对照�
 - 7 个无头回归探针：**198 项断言 0 失败**。
 - 专用服务器端到端 9 场景：**32/32 通过**（26.1 官方服务端）。
 - 26.1 真客户端 GUI：标题页、世界列表、进 26.1 Cesium 世界、编辑世界「Cesium 维护」、GUI 维护任务转换、F3 统计、拒开页、`players.db` 保存、`dbverify` PASS。
+- **C2ME-fabric 兼容（2026-12-30）**：同装 C2ME 时服务端 9 场景 **32/32**、7 探针 **198 断言**；强制加载放置方块/生成实体跨重启持久化（0 个 `.mca`）、C2ME 实验 raw chunk serializer、真客户端 GUI 进入无 `.mca` 世界并 F3 统计/保存退出、`dbverify PASS` 全部通过。
 
 ## 已知限制
 
@@ -89,4 +91,4 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.1.jar SHA256` 对照�
 
 - 许可证：LGPL-3.0（jar 内附 `LICENSE_cesium-fabric`）
 - 上游：https://github.com/CesiumMC/cesium-fabric
-- 本移植分支：`mc/26.1`（commit `3e911a3`）
+- 本移植分支：`mc/26.1`（commit `1302638`）

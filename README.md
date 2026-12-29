@@ -2,7 +2,7 @@
 
 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下的 `.mca` 区域文件）世界存储替换为 **LMDB + zstd** 压缩数据库。
 
-本仓库（`cesium-fork`）是上游 [`CesiumMC/cesium-fabric`](https://github.com/CesiumMC/cesium-fabric) 的 **Minecraft 26.x 持续移植修复分支**：支持 Minecraft **26.1.2、26.2、26.3、26.4、26.4.1**（Fabric；只装 Fabric Loader 即可，不需要 Fabric API）。在 26.x 移植基础上完成了 60+ 轮审计、修复与实测。
+本仓库（`cesium-fork`）是上游 [`CesiumMC/cesium-fabric`](https://github.com/CesiumMC/cesium-fabric) 的 **Minecraft 26.x 持续移植修复分支**：支持 Minecraft **26.1.1、26.1.2、26.2、26.3、26.4、26.4.1**（Fabric；只装 Fabric Loader 即可，不需要 Fabric API）。在 26.x 移植基础上完成了 60+ 轮审计、修复与实测。
 
 ## 支持的 Minecraft 版本与下载
 
@@ -13,13 +13,14 @@
 | **26.3** | `mc/26.3` | `0.3.17+26.3` | [0.3.17+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.3) |
 | **26.2** | `mc/26.2` | `0.3.17+26.2` | [0.3.17+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2) |
 | **26.1.2** | `mc/26.1.2` | `0.3.17+26.1.2` | [0.3.17+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2) |
+| **26.1.1** | `mc/26.1.1` | `0.3.17+26.1.1` | [0.3.17+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.1) |
 
 - 预构建产物都在 GitHub [Releases](https://github.com/daqwq/cesium-fork/releases)：`cesium-fabric-<版本>.jar`（主 jar，客户端与专用服务器通用）、`cesium-fabric-<版本>-sources.jar`（源码包）、`cesium-fabric-<版本>-release.zip`（一键发布包，内含 jar、源码、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG 与包内 `SHA256SUMS`）、`SHA256SUMS.txt`。
 - **不同 Minecraft 版本的 jar 不能混用**；26.4.1 与 26.4 两个 Release 的 jar 都同时兼容 Minecraft 26.4.1 与 26.4（推荐 26.4.1）。
 
 ## 环境要求
 
-- Minecraft 对应版本（26.1.2、26.2、26.3、26.4、26.4.1）
+- Minecraft 对应版本（26.1.1、26.1.2、26.2、26.3、26.4、26.4.1）
 - Java 25
 - Fabric Loader ≥ 0.20.1
 - Fabric API：**不需要**
@@ -47,7 +48,7 @@ cd cesium-fork
 # 产物：build/libs/cesium-fabric-0.3.17+26.4.1.jar
 ```
 
-各版本对应分支：`mc/26.4`、`mc/26.3`、`mc/26.2`、`mc/26.1.2`（源码分支按版本维护）。首次构建需要联网下载 Minecraft 依赖。
+各版本对应分支：`mc/26.4`、`mc/26.3`、`mc/26.2`、`mc/26.1.2`、`mc/26.1.1`（源码分支按版本维护）。首次构建需要联网下载 Minecraft 依赖。
 
 ## 仓库结构
 
@@ -56,11 +57,12 @@ cd cesium-fork
 - `mc/26.3`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.1.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
-- 发布标签：`0.3.17+26.4.1`、`0.3.17+26.4`、`0.3.17+26.3`、`0.3.17+26.2`、`0.3.17+26.1.2`。
+- `mc/26.1.1`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
+- 发布标签：`0.3.17+26.4.1`、`0.3.17+26.4`、`0.3.17+26.3`、`0.3.17+26.2`、`0.3.17+26.1.2`、`0.3.17+26.1.1`。
 
 ## 许可与来源
 
 - 许可证：[LGPL-3.0](LICENSE)（原项目版权归原作者所有）。
 - 上游：[`CesiumMC/cesium-fabric`](https://github.com/CesiumMC/cesium-fabric)，作者 JellySquid、Yamayaki。
-- 本 fork 维护：daqwq；在 Minecraft 26.1.2、26.2、26.3、26.4、26.4.1 上完成移植、修复与实测。
+- 本 fork 维护：daqwq；在 Minecraft 26.1.1、26.1.2、26.2、26.3、26.4、26.4.1 上完成移植、修复与实测。
 - Cesium 为高度实验性存储模组：**任何转换、改配置或换模组版本前请先备份世界。**

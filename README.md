@@ -19,7 +19,7 @@
 
 ## 环境要求
 
-- Minecraft 对应版本（26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1）
+- Minecraft 对应版本（26.1.2、26.2、26.3、26.4、26.4.1）
 - Java 25
 - Fabric Loader ≥ 0.20.1
 - Fabric API：**不需要**
@@ -34,7 +34,7 @@
    - 专用服务器：默认 `auto_convert=true` 会启动时自动转换（日志出现 `World conversion finished successfully`）；也可用 `--cesiumConvertTo cesium|anvil`。
 4. **转换、改配置或升级模组前请先备份世界。**
 
-完整操作、导出回原版、服务器参数、配置项与常见问题见 [USAGE.md](USAGE.md)。
+完整操作、导出回原版、服务器参数、配置项与常见问题见 [USAGE.md](USAGE.md)。各版本详细更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 从源码构建
 
@@ -47,17 +47,20 @@ cd cesium-fork
 # 产物：build/libs/cesium-fabric-0.3.17+26.4.1.jar
 ```
 
-各版本对应分支：`mc/26.1.2`、`mc/26.2`、`mc/26.3`、`mc/26.4`（26.4 与 26.4.1 两个发布标签分别为 `0.3.17+26.4` 与 `0.3.17+26.4.1`）。首次构建需要联网下载 Minecraft 依赖。
+各版本对应分支：`mc/26.4`、`mc/26.3`、`mc/26.2`、`mc/26.1.2`（源码分支按版本维护）。首次构建需要联网下载 Minecraft 依赖。
 
 ## 仓库结构
 
-- `main`：总说明、[USAGE.md](USAGE.md)、`LICENSE`、`CHANGELOG.md`、`docs/`（移植与验证记录）。
-- `mc/26.4`：Minecraft 26.4 / 26.4.1 源码；`mc/26.3`：26.3；`mc/26.2`：26.2；`mc/26.1.2`：26.1.2。
+- `main`：总说明、[USAGE.md](USAGE.md)、`LICENSE`、统一 [CHANGELOG.md](CHANGELOG.md)、`docs/`（移植与验证记录）。
+- `mc/26.4`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
+- `mc/26.3`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
+- `mc/26.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
+- `mc/26.1.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - 发布标签：`0.3.17+26.4.1`、`0.3.17+26.4`、`0.3.17+26.3`、`0.3.17+26.2`、`0.3.17+26.1.2`。
 
 ## 许可与来源
 
 - 许可证：[LGPL-3.0](LICENSE)（原项目版权归原作者所有）。
 - 上游：[`CesiumMC/cesium-fabric`](https://github.com/CesiumMC/cesium-fabric)，作者 JellySquid、Yamayaki。
-- 本 fork 维护：daqwq；在 Minecraft 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 上完成移植、修复与实测。
+- 本 fork 维护：daqwq；在 Minecraft 26.1.2、26.2、26.3、26.4、26.4.1 上完成移植、修复与实测。
 - Cesium 为高度实验性存储模组：**任何转换、改配置或换模组版本前请先备份世界。**

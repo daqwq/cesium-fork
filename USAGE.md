@@ -1,0 +1,252 @@
+# Cesium 使用说明（Minecraft 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 · Fabric）
+
+> 本文件是 **26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用的唯一使用说明**（客户端 + 专用服务器；26.4 与 26.4.1 两版 jar 均同时兼容 Minecraft 26.4 与 26.4.1，推荐使用最新的 0.3.17+26.4.1；26.1.2 为独立版本，请使用 0.3.17+26.1.2）。以后新增支持的 Minecraft 版本时，**直接更新本文件**（主要是下面的版本对应表），不再为单个版本复制 `USAGE.md`。
+
+客户端和专用服务器用的是**同一个 jar**，但不同 Minecraft 版本必须用对应 Release 的 jar，**不能混用**：
+
+| 你的 Minecraft 版本 | GitHub Release | 主 jar | SHA-256 |
+|---|---|---|---|
+| **26.4.1**（推荐，兼容 26.4） | [0.3.17+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4.1) | `cesium-fabric-0.3.17+26.4.1.jar` | `f5ed69409842a0e936f16e58f26018bb8151565e1a53217f7427b587314645a1` |
+| **26.4**（初版，兼容 26.4.1） | [0.3.17+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.4) | `cesium-fabric-0.3.17+26.4.jar` | `7c19ebf82e64b6d92c5cc1b3ca286a03eddb9b4a68029cd85f44b13aa77d7b3b` |
+| **26.3** | [0.3.17+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.3) | `cesium-fabric-0.3.17+26.3.jar` | `51966db012140b23a1477b239ca6e3c9f118405513a99a458c2ae7968dc3336f` |
+| **26.2** | [0.3.17+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2) | `cesium-fabric-0.3.17+26.2.jar` | `9d0a56bebf1e1f5e16f82c3de043c067a8f7592855d398a1f852a731379761f5` |
+| **26.1.2** | [0.3.17+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2) | `cesium-fabric-0.3.17+26.1.2.jar` | `ef557d8412ce9ce404c5e23418e014649633bb65e8d3ee806a55fe3abe429dd0` |
+
+这些版本的功能与修复内容完全相同（同属 0.3.17 系列）；各版本只是额外适配了对应 Minecraft 版本的底层接口变化（26.3、26.4 / 26.4.1、26.1.2），使用方式没有任何区别，因此下文不再按版本拆分。26.4 与 26.4.1 两版的 jar 逻辑一致，均同时兼容 Minecraft 26.4 与 26.4.1（26.4.1 为最新版号，26.4 作为初版保留）；26.1.2 与 26.2 同为旧版接口，源码逻辑一致（仅构建目标/版号不同，仅适用于 Minecraft 26.1.2）。
+
+校验：下载对应 Release 的 `SHA256SUMS.txt`（或解压发布包后在其目录执行 `sha256sum -c SHA256SUMS.txt`）；Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+<对应版本>.jar SHA256` 对照上表。
+
+---
+
+## 一、它是什么
+
+Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下的 `.mca` 区域文件）世界存储，换成 **LMDB + zstd** 压缩数据库：
+
+- 每个维度一个库文件：`<世界>/dimensions/<命名空间>/<路径>/chunks.db`（明文模式为 `chunks.uncompressed.db`）
+- 玩家数据一个库文件：`<世界>/players/players.db`
+- 不改玩法：没有方块、物品、实体或网络内容，只是存储层
+
+一个世界要么是**原版 Anvil 格式**，要么是 **Cesium 格式**。Cesium 可以在两种格式之间转换；转换是**手动操作**（单人维护界面），或者在专用服务器上启动时做。
+
+## 二、安装（客户端与服务器通用）
+
+| 项目 | 要求 |
+|---|---|
+| Minecraft | 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1（26.4 与 26.4.1 两版 jar 均兼容 26.4 与 26.4.1；26.1.2 用 0.3.17+26.1.2；使用对应 Release 的 jar，见顶部版本对应表） |
+| Fabric Loader | ≥ 0.20.1 |
+| Java | 25 |
+| Fabric API | **不需要**（不装也能用） |
+| 不兼容 | moonrise、c2me（不要同时装） |
+
+- 客户端：把对应 Release 的 jar（26.1.2 用 `cesium-fabric-0.3.17+26.1.2.jar`，26.4.1 用 `cesium-fabric-0.3.17+26.4.1.jar`（推荐，兼容 26.4.1 与 26.4），26.4 用 `cesium-fabric-0.3.17+26.4.jar`（初版，同样兼容 26.4.1 与 26.4），26.3 用 `cesium-fabric-0.3.17+26.3.jar`，26.2 用 `cesium-fabric-0.3.17+26.2.jar`）放进 `.minecraft/mods/`
+- 专用服务器：把同一个 jar 放进 `<服务器目录>/mods/`
+- 首次启动后会在游戏/服务器目录的 `config/cesium.json` 生成配置文件（首次无配置也可直接玩）
+- **界面语言随游戏语言**（内置简体中文 / English；不依赖 Fabric API）
+- **转换 / 切换配置 / 升级模组前请先备份世界**（见「七、备份」）
+
+校验：在对应 Release内执行 `sha256sum -c SHA256SUMS.txt`（Windows 可用 `certutil -hashfile <jar 文件名> SHA256` 对照顶部版本对应表）。
+
+---
+
+## 三、客户端（单人游戏）
+
+### 3.1 把已有世界转换为 Cesium
+
+1. **备份世界**（世界列表 → 选中世界 →「编辑」→「进行备份」；或关闭游戏后直接复制 `saves/<世界名>` 文件夹）。
+2. 进入「单人游戏」列表 → 选中世界 →「编辑」→ 点击新增的 **「Cesium 维护」** 按钮。
+3. 在「Cesium 维护」界面点 **「Anvil → Cesium」**。
+4. 出现进度屏（进度、当前层级、状态），可随时点「取消」。
+5. 完成后自动回到世界列表，选中世界点「进入选中的世界」即可进入 Cesium 世界。
+
+要点：
+
+- **只补不覆盖**：Cesium 库里已存在的记录不会被 Anvil 覆盖；若想从 Anvil 完整重新导入，先删除旧的 Cesium 库再转换。
+- 转换后**原来的 Anvil 文件保留不动**（不会删你的原版数据）。
+- 大世界要放 SSD 上转：10 万区块约几秒；100 万区块在 SSD 上约数分钟（双向合计约 8 分钟），机械硬盘会慢很多。
+- 转换期间不要同时用别的进程/客户端打开同一个世界。
+
+### 3.2 日常进入世界
+
+已转换的世界直接进入即可，读写由 Cesium 接管。
+
+**F3 调试信息**：默认关闭。编辑 `config/cesium.json`，把 `show_debug_info` 的 `"value"` 改成 `true`，重启后按 **F3**：左列最上面会多出几行（中文界面标题为「Cesium 等级统计」，英文界面为 `Cesium level stats`）：
+
+```
+Cesium level stats
+ms_depth: 3
+ms_branch_pages: 5
+ms_leaf_pages: 444
+ms_entries: 8761
+```
+
+（F3 统计用非阻塞读取；某一帧服务端正在写盘时这几行可能暂时不显示，属正常。）
+
+### 3.3 导出回 Anvil，以及“回到原版”
+
+**导出（Cesium → Anvil）**：世界列表 → 编辑 →「Cesium 维护」→「Cesium → Anvil」。
+
+- 这是**镜像**：Cesium 里有而 Anvil 没有的记录会写入 Anvil；Cesium 里没有而 Anvil 里有的记录会被删除。
+- 例外：上次 Anvil → Cesium 转换时**被跳过、原样保留**的坏记录（记录在 `*.db.skipped` 里）不会被删。
+- **导出后 Cesium 库仍然是活库**——游戏还会继续读它。想回到原版 Anvil 需要做下面的步骤。
+
+**彻底回到原版 Anvil（卸载模组）**：
+
+1. 先做一次「Cesium → Anvil」导出，确认 Anvil 数据完整（可看各维度 `region/` 下 `.mca` 文件，或进一次世界确认数据在）。
+2. 关闭游戏。
+3. 删除每个维度目录里的 `chunks.db`（或 `chunks.uncompressed.db`），以及 `players/players.db`。
+4. 移除 `mods/` 里的 `cesium-fabric-...jar`。
+5. 启动游戏。**只删库、不移除模组**会被“未转换”护栏拒绝进入，所以要先把模组移走。
+
+### 3.4 进入世界时可能看到的提示及处理
+
+进世界前 Cesium 会先检查世界；有问题时弹出「Cesium 无法打开此世界」并说明原因，不会让游戏崩溃：
+
+| 提示（摘要） | 原因 | 怎么办 |
+|---|---|---|
+| 位于 … 的世界仍是原版 Anvil 格式 | 世界还没转换过 | 世界列表 → 编辑 → Cesium 维护 → 单点「Anvil → Cesium」 |
+| … 的转换没有完成（仍存在 `.converting` 标记） | 上次转换被取消/中断/失败 | 重新做一次「Anvil → Cesium」继续（已导入的会保留）；若重跑仍失败，删掉损坏的 Cesium 库（保留 Anvil 源）再试 |
+| … 存在但没有任何已提交的记录，而原版 Anvil 数据仍在 | 中断留下的空库 | 重新「Anvil → Cesium」，或先删掉这个空库 |
+| 发现 `chunks.uncompressed.db`，但当前配置选择的是 `chunks.db`（或反过来） | 配置的压缩格式与现有库不一致（改过 `disable_compression`） | 恢复 `disable_compression` 的原值；确实要切换见 4.5 的流程 |
+| 该世界正在执行 Cesium 维护任务（转换或压缩） | 维护任务还在跑 | 等任务结束，或先在维护界面取消任务再进 |
+| 维度目录 … 还不能以 Cesium 打开 … | 主世界/下界/末地**之外**的自定义维度目录有问题 | 该维度仍在使用 → 去 Cesium 维护做转换；所属数据包/模组已删除 → 备份后删除该维度目录（连同其中的 `.converting` 文件）后重新进入 |
+
+### 3.5 转换被跳过或失败时
+
+- **有记录被跳过**（不中断转换）：源文件里读不出来的记录（坏的 NBT/JSON、截断文件等）会被跳过，源文件原样保留。结束时工作屏显示「Cesium 维护任务已完成，但有记录被跳过」和「已跳过 N 条无法读取的记录（源文件已保留）」，点「返回」。这些记录仍在 Anvil 源里——修好后再做一次「Anvil → Cesium」即可补齐（跳过清单会自动消失）。期间做 Cesium → Anvil 导出时，它们不会被删。
+- **失败**：显示「Cesium 维护任务失败」+ 中文摘要 + 处置建议 + 原始错误。按处置提示修复后重试即可（常见：库文件损坏 → 删坏库重来；目录非空 → 清掉残留的 `.copy` 等）。
+- **取消**：点「取消」会在单元之间停下（已完成的单元保留）。取消的 Anvil → Cesium 会留下 `.converting` 标记，世界在重新转换完成前保持拒绝打开。
+
+### 3.6 「压缩数据库」按钮
+
+维护界面的「压缩数据库」**只在开发环境（runClient / 开发构建）显示**，正式安装包不显示——这是预期行为。开发环境里它把玩家库和各维度 `chunks.db` 复制压缩后原子替换；取消只在单元边界生效。
+
+### 3.7 局域网 / 联机
+
+- **单人「对局域网开放」**：世界由主机（集成服务器）读写，按主机的世界格式走；加入的玩家**不需要装 Cesium**。
+- **加入别人的服务器**：存储格式由服务器决定，客户端装不装都可以。
+
+---
+
+## 四、专用服务器
+
+### 4.1 安装与首次启动
+
+- 把对应 Release 的同一个 jar 放进 `<服务器目录>/mods/`；按「二、安装」准备好 Fabric Loader / Java 25。
+- **`auto_convert` 默认 `true`**：服务器启动时发现世界还是原版 Anvil 格式，会**先自动转成 Cesium 再启动**。日志会依次出现：
+  - `auto_convert is enabled and the world is still in vanilla Anvil format - converting it to Cesium ...`
+  - `World conversion finished successfully.`（或有跳过记录时：`World conversion finished, but N unreadable source record(s) were skipped ...`）
+  - 然后正常 `Done (...)` 启动完成
+- 只自动做 **Anvil → Cesium** 这一个方向；已转换的世界后续启动不再重复转换（只补齐缺失记录）。
+- 第一次启动大世界会多花转换时间：先备份世界，大世界放在 SSD 上。
+- **关闭自动转换**：把 `config/cesium.json` 里 `auto_convert` 的 `"value"` 改为 `false`。此时世界未转换会**拒绝启动**：日志打印 `Refusing to start the server: ...` 一行原因和一行处理办法，进程以**退出码 1** 结束（不会生成 crash report）。
+
+### 4.2 手动转换（启动参数）
+
+在服务器启动命令的程序参数位置（`-jar` / 主类之后）加：
+
+| 参数 | 作用 |
+|---|---|
+| `--cesiumConvertTo cesium` | 启动时先把 Anvil 世界转成 Cesium（已转换则补齐缺失记录），完成后**继续正常启动服务器** |
+| `--cesiumConvertTo anvil` | 启动时把 Cesium 库镜像导出到 Anvil 文件（Cesium 库保留、仍是活库），完成后继续正常启动服务器 |
+
+- 值大小写不敏感（`cesium` / `anvil`）；写错会打印 `--cesiumConvertTo expects 'cesium' or 'anvil'` 并以退出码 1 退出。
+- 转换失败时日志 `World conversion FAILED, the world was left partially converted!`，退出码 1，**不会**用半转换的世界启动。
+- 有不可读记录被跳过时日志 `World conversion finished, but N unreadable source record(s) were skipped ...`——这不是失败，转换继续，那些记录保留在 Anvil 源里、自动跳过，后续可从备份/修复补回。
+- 注意：这两个参数是「启动时先转换，然后继续启动服务器」，不是“转完就退出”。只想转换的话，看到 `World conversion finished successfully`（或 `Done (...)`）后停服（控制台 `stop`）即可。
+
+### 4.3 其它启动参数
+
+- `--forceUpgrade`：在 Cesium 世界上可用（对库里的记录做数据升级）；升级失败会报错并以退出码 1 拒绝启动。
+- `--recreateRegionFiles`：在 Cesium 世界上**不支持**，会明确拒绝（`--recreateRegionFiles is not supported on a Cesium world`）并以退出码 1 退出。需要重建区域文件请先导出回 Anvil，再按原版方式操作。
+
+### 4.4 运维注意
+
+- **备份**：停服后复制整个世界文件夹（转换前、改配置前、升级模组前）。
+- **不要用两个进程同时打开同一个世界**：数据库本身没有跨进程锁（靠 Minecraft 的 `session.lock` 拦），服务器运行中也不要手动复制/修改世界目录。
+- 世界目录里与 Cesium 有关的文件：
+  - `dimensions/<命名空间>/<路径>/chunks.db`（明文模式 `chunks.uncompressed.db`）——各维度数据
+  - `players/players.db`——玩家数据（物品、统计、进度）
+  - `*.converting`——转换进行中的标记；转换成功后自动删除（存在时世界会被拒绝打开）
+  - `*.db.skipped`——被跳过的坏记录清单（键列表）；修好源文件重新转换成功后自动消失
+  - `*.db.corrupt/`（例如 `chunks.db.corrupt/`）——读不出来/解压失败的记录原始字节的隔离副本（排查或手工恢复时使用；可安全删除，但删了就没法再从里面找回数据）
+- 服务器拒绝启动时，看日志里 `Refusing to start the server: ...` 那一行：它会说明原因，以及解决办法（通常是 `auto_convert` 或 `--cesiumConvertTo cesium`）。
+- 数据库按需自动扩容（每次约 9 MiB）；首次往大世界写入时会多次扩容，属正常。
+
+### 4.5 切换压缩格式（`disable_compression`）——一般不要动
+
+`disable_compression: true` 会把数据库文件改成 `chunks.uncompressed.db` / `players.uncompressed.db`（不压缩：写入更快、占用更大）。两种格式不能共存；配置与现有文件不符时会被拒绝打开。
+
+如果确实要切换（**先备份**）：
+
+1. 先做一次 `--cesiumConvertTo anvil`（把当前 Cesium 数据镜像回 Anvil，让 Anvil 是最新的）；
+2. 停服，改 `config/cesium.json` 里的 `disable_compression`；
+3. 删除旧的 Cesium 库文件（各维度 `chunks.db`、`players/players.db`）；
+4. 启动（`auto_convert=true` 会自动从 Anvil 转成新格式，或用 `--cesiumConvertTo cesium`）；
+5. 确认能进入世界、数据完整后，旧的 Anvil 文件可按需清理。
+
+**明文模式注意**：`disable_compression=true` 转换后首次保存量很大，可能触发原版 60 秒 watchdog 杀服——把 `server.properties` 的 `max-tick-time` 设为 `-1`（或调大）。
+
+### 4.6 配置项 `config/cesium.json`
+
+每个字段是 `{"value": …, "comment": "…"}`，只改 `value`，改完重启生效。
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `log_map_grows` | `false` | 数据库扩容时输出日志（排障用） |
+| `show_debug_info` | `false` | 客户端按 F3 显示 Cesium 统计 |
+| `zstd_compression_level` | `8` | zstd 级别 1–22；越低越快、压缩率越低，越高越省空间、写入越慢 |
+| `zstd_use_dictionary` | `true` | 用内置字典提升压缩率 |
+| `disable_compression` | `false` | 危险：关闭压缩、换用 `*.uncompressed.db`，见 4.5 |
+| `force_save_after_tick` | `false` | 危险：每个 tick 都强制保存全部数据，明显降低性能（排障用） |
+| `auto_convert` | `true` | 专用服务器启动时自动 Anvil → Cesium（见 4.1） |
+
+不确定怎么调就保持默认：默认值适合大多数场景。
+
+---
+
+## 五、常见问题（FAQ）
+
+**会丢数据吗？**
+设计上不会：Anvil → Cesium 是“只补不覆盖”；Cesium → Anvil 是镜像，但保护被跳过的坏记录；转换失败/取消都会留在标记状态，世界不会以半成品启动。尽管如此，任何转换、改配置、换模组版本前都**先备份世界**。
+
+**异常断电 / 强杀后怎么办？**
+重新启动：若世界因 `.converting` 标记被拒，再做一次对应的转换续上（已完成的记录会保留）。强杀可能留下 `<uuid>.dat.tmp`，下次启动会自动清理。
+
+**需要 Fabric API 吗？**
+不需要。只装 Fabric Loader 就能用（界面中英文都正常）。
+
+**能装 moonrise / c2me 吗？**
+不能，模组声明了不兼容。
+
+**怎么确认转换是否成功？**
+维护界面完成后会自动回到世界列表；日志有 `World conversion finished successfully`；进世界后可以开启 `show_debug_info` 用 F3 看 `Cesium level stats` 的条目数。
+
+**为什么 F3 没有 Cesium 统计？**
+`show_debug_info` 默认关闭，要改 `config/cesium.json` 里的 `"value": true` 并重启。
+
+**「压缩数据库」按钮在哪？**
+只在开发环境显示，正式安装包没有（预期）。
+
+**升级模组版本要重新转换吗？**
+一般把 `mods/` 里的 jar 换成对应 Minecraft 版本的新版本即可，数据不需要重新转换；升级前先备份世界、停服替换。
+
+**从旧版本升级到新版本要注意什么？**
+把 `mods/` 里的 jar 换成对应新版本的 jar 即可（例如 26.1.2 用 `cesium-fabric-0.3.17+26.1.2.jar`；26.4.1 用 `cesium-fabric-0.3.17+26.4.1.jar`（推荐），或 26.4 初版 `cesium-fabric-0.3.17+26.4.jar`，两者均同时兼容 Minecraft 26.4.1 与 26.4；26.3 用 `cesium-fabric-0.3.17+26.3.jar`），Cesium 库数据不需要重新转换（库格式未变）。首次用新版本（如 26.3、26.4 / 26.4.1）打开旧版本（如 26.2、26.3、26.4）的世界时，游戏会按原版机制做一次数据升级（DataFixer），大世界可能明显变慢，这属于原版行为（不装 Cesium 同样如此）；建议提前备份并耐心等待，或先在原版新版本里运行一次 `--forceUpgrade`。不同 Minecraft 版本的 jar 不能混用。
+
+---
+
+## 六、卸载 / 回到原版（快速回顾）
+
+1. 维护界面（或 `--cesiumConvertTo anvil`）做一次「Cesium → Anvil」导出；
+2. 关闭游戏 / 停服；
+3. 删除各维度 `chunks.db`（或 `.uncompressed.db`）与 `players/players.db`；
+4. 移除 `mods/` 里的 Cesium jar；
+5. 启动。之后就是原版 Anvil 世界。
+
+---
+
+## 七、备份
+
+- **单人**：世界列表 → 选中世界 →「编辑」→「进行备份」（备份到 `backups/`）；或关闭游戏后直接复制 `saves/<世界名>` 文件夹。
+- **服务器**：**停服后**复制整个世界文件夹（`world/`，名字取决于 `server.properties` 的 `level-name`）。
+- 需要备份的时机：转换前、切换压缩格式前、升级模组前、改 `disable_compression` 前。

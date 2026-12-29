@@ -12,7 +12,9 @@
 | **26.2** | [0.3.17+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17%2B26.2) | `cesium-fabric-0.3.17+26.2.jar` | `9d0a56bebf1e1f5e16f82c3de043c067a8f7592855d398a1f852a731379761f5` |
 | **26.1.2** | [0.3.17+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17%2B26.1.2) | `cesium-fabric-0.3.17+26.1.2.jar` | `ef557d8412ce9ce404c5e23418e014649633bb65e8d3ee806a55fe3abe429dd0` |
 | **26.1.1** | [0.3.17+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17%2B26.1.1) | `cesium-fabric-0.3.17+26.1.1.jar` | `dad0edd0985db39ce1485dfca82898a007c2e9dfa4ea6a137243a62c064cbf8b` |
-| **26.1** | [0.3.17+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17%2B26.1) | `cesium-fabric-0.3.17+26.1.jar` | `86ec822aa00d7b1957420411d339efee5bc35253da42419f41de8a9ab03a728b` |
+| **26.1** | [0.3.17+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17%2B26.1) | `cesium-fabric-0.3.17+26.1.jar` | `7bb64ece5941eb147455c62d8444cfab9a5a485456daef9f4ec9181a081ede6e` |
+
+> **C2ME-fabric 兼容说明**：`26.1` 版（0.3.17+26.1，R63 兼容构建）已移除 `breaks: c2me` 并带可选 C2ME 兼容层，已实测可与 C2ME-fabric 同时使用（区块/实体/玩家存储仍全部走 Cesium LMDB，不读写 `.mca`）；其余版本仍声明不兼容，请勿与 C2ME 同时安装。
 
 这些版本的功能与修复内容完全相同（同属 0.3.17 系列）；各版本只是额外适配了对应 Minecraft 版本的底层接口变化（26.3、26.4 / 26.4.1、26.1.2、26.1.1、26.1），使用方式没有任何区别，因此下文不再按版本拆分。26.4 与 26.4.1 两版的 jar 逻辑一致，均同时兼容 Minecraft 26.4 与 26.4.1（26.4.1 为最新版号，26.4 作为初版保留）；26.1 / 26.1.1 / 26.1.2 / 26.2 同为旧版接口，源码逻辑一致（仅构建目标/版号不同，分别仅适用于对应 Minecraft 版本）。
 
@@ -38,7 +40,7 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 | Fabric Loader | ≥ 0.20.1 |
 | Java | 25 |
 | Fabric API | **不需要**（不装也能用） |
-| 不兼容 | moonrise、c2me（不要同时装） |
+| 不兼容 | moonrise（不要同时装）；C2ME-fabric 仅 26.1 版已兼容（其余版本请勿与 C2ME 同装） |
 
 - 客户端：把对应 Release 的 jar（26.1 用 `cesium-fabric-0.3.17+26.1.jar`，26.1.1 用 `cesium-fabric-0.3.17+26.1.1.jar`，26.1.2 用 `cesium-fabric-0.3.17+26.1.2.jar`，26.4.1 用 `cesium-fabric-0.3.17+26.4.1.jar`（推荐，兼容 26.4.1 与 26.4），26.4 用 `cesium-fabric-0.3.17+26.4.jar`（初版，同样兼容 26.4.1 与 26.4），26.3 用 `cesium-fabric-0.3.17+26.3.jar`，26.2 用 `cesium-fabric-0.3.17+26.2.jar`）放进 `.minecraft/mods/`
 - 专用服务器：把同一个 jar 放进 `<服务器目录>/mods/`
@@ -218,7 +220,7 @@ ms_entries: 8761
 不需要。只装 Fabric Loader 就能用（界面中英文都正常）。
 
 **能装 moonrise / c2me 吗？**
-不能，模组声明了不兼容。
+moonrise 不能（模组声明不兼容）。C2ME-fabric 自 0.3.17+26.1 R63 兼容构建（2026-12-30）起已支持同时使用：仅 26.1 版移除了不兼容声明并带可选兼容层，C2ME 接管区块 IO 时仍以 Cesium LMDB 为唯一活库、不产生/修改 `.mca`；26.1 以外版本仍未适配，不要与 C2ME 同时安装。
 
 **怎么确认转换是否成功？**
 维护界面完成后会自动回到世界列表；日志有 `World conversion finished successfully`；进世界后可以开启 `show_debug_info` 用 F3 看 `Cesium level stats` 的条目数。

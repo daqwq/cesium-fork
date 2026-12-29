@@ -18,6 +18,7 @@
 
 - 预构建产物都在 GitHub [Releases](https://github.com/daqwq/cesium-fork/releases)：`cesium-fabric-<版本>.jar`（主 jar，客户端与专用服务器通用）、`cesium-fabric-<版本>-sources.jar`（源码包）、`cesium-fabric-<版本>-release.zip`（一键发布包，内含 jar、源码、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG 与包内 `SHA256SUMS`）、`SHA256SUMS.txt`。
 - **不同 Minecraft 版本的 jar 不能混用**；26.4.1 与 26.4 两个 Release 的 jar 都同时兼容 Minecraft 26.4.1 与 26.4（推荐 26.4.1）。
+- **C2ME-fabric**：仅 26.1 版自 2026-12-30 R63 兼容构建起已支持与 C2ME-fabric 同时使用（C2ME 接管区块 IO 时仍以 Cesium LMDB 为唯一活库，不读写 `.mca`）；其余版本仍声明不兼容，请勿同装。所有版本仍不兼容 moonrise。
 
 ## 环境要求
 

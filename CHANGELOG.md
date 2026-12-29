@@ -12,6 +12,7 @@ Cesium Fork 各版本与仓库的主要更新记录（最新在前）。安装�
 | **26.2** | `0.3.17+26.2` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.2) |
 | **26.1.2** | `0.3.17+26.1.2` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.2) |
 | **26.1.1** | `0.3.17+26.1.1` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1.1) |
+| **26.1** | `0.3.17+26.1` | [https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.17+26.1) |
 
 ## 仓库维护记录
 
@@ -77,3 +78,11 @@ Cesium Fork 各版本与仓库的主要更新记录（最新在前）。安装�
 - 兼容性核对：26.1.2 源码 vs 26.1.1 客户端字节码的 Mixin 静态核对 20 个 Mixin 145 项 0 失败（26.1.1 与 26.1.2 同为 `RegionFileStorage.getRegionFile(ChunkPos)` 1 参等旧版接口）。
 - 验证：7 个无头回归探针 198 断言 0 失败（26.1.1 classpath，R61）；26.1.1 官方服务端 9 场景 32/32；26.1.1 真客户端 GUI 验证通过（26.1.1 世界进入、编辑世界维护菜单、GUI 转换任务、F3 统计、拒开页、players.db 保存、dbverify PASS）。
 - 注意：26.1.1 的 `ChunkPos` 静态初始化会访问 `BuiltInRegistries`（需要原版 `Bootstrap.bootStrap()` 先行）；无头探针 harness 已用 `e2e/r61/R61BootstrapMain.java` 处理，正常游戏/服务端启动由原版初始化流程完成，不是模组缺陷。
+
+## 0.3.17+26.1（2026-12-29，R62）
+
+- 适配 Minecraft 26.1（2026-03-24 发布；无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API；`fabric.mod.json` 依赖 `minecraft 26.1`）。
+- 以 26.1.1 线 `0.3.17+26.1.1`（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `0.3.17+26.1.2` / `3a9734c`，再往前为 26.2 线 `906c14b`）为源码基线；仅将构建目标改为 Minecraft 26.1、版号改为 `0.3.17+26.1`（`cesium-26.1`，分支 `mc/26.1`，提交 `3e911a3`）；26.1 与 26.1.1 接口一致，源码无需修改即可编译通过。
+- 兼容性核对：26.1.1 源码 vs 26.1 客户端字节码的 Mixin 静态核对 20 个 Mixin 145 项 0 失败（26.1 与 26.1.1 同为 `RegionFileStorage.getRegionFile(ChunkPos)` 1 参等旧版接口）。
+- 验证：7 个无头回归探针 198 断言 0 失败（26.1 classpath，R62）；26.1 官方服务端 9 场景 32/32；26.1 真客户端 GUI 验证通过（26.1 世界进入、编辑世界维护菜单、GUI 转换任务、F3 统计、拒开页、players.db 保存、dbverify PASS）。
+- 注意：26.1 的 `ChunkPos` 静态初始化会访问 `BuiltInRegistries`（需要原版 `Bootstrap.bootStrap()` 先行）；无头探针 harness 已用 `e2e/r62/R62BootstrapMain.java` 处理，正常游戏/服务端启动由原版初始化流程完成，不是模组缺陷。

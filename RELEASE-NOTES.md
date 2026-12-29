@@ -1,0 +1,94 @@
+# Cesium 0.3.17+26.2（Minecraft 26.2 / Fabric）发行说明
+
+> 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.2 持续移植 + 修复版**：上游当前最新代码停在 1.21.10（2025-10-26），没有 26.x 分支。本分支 `mc/26.2` 在上游 `dev/multiversion` 最新提交基础上移植到 26.2，并完成 60+ 轮审计、修复与实测。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.2 兼容包」。
+
+## 这是什么
+
+Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下的 `.mca` 区域文件）世界存储，换成 **LMDB + zstd** 压缩数据库：
+
+- 每个维度一个库文件：`<世界>/dimensions/<命名空间>/<路径>/chunks.db`
+- 玩家数据一个库文件：`<世界>/players/players.db`
+- 不改变玩法：没有方块、物品、实体或网络内容，只替换存储层
+- 不强制需要 Fabric API（只装 Fabric Loader 即可，中英文界面都正常）
+
+## 系统要求
+
+| 项目 | 要求 |
+|---|---|
+| Minecraft | **26.2** |
+| Fabric Loader | **≥ 0.20.1** |
+| Java | **25** |
+| Fabric API | **不需要** |
+| 不兼容 | moonrise、c2me |
+
+客户端与专用服务器使用**同一个 jar**。安装 / 转换 / 切换配置前请先备份世界。
+
+## 下载
+
+| 文件 | 用途 | SHA-256 |
+|---|---|---|
+| `cesium-fabric-0.3.17+26.2.jar` | 安装到客户端或服务器 `mods/` | `9d0a56bebf1e1f5e16f82c3de043c067a8f7592855d398a1f852a731379761f5` |
+| `cesium-fabric-0.3.17+26.2-sources.jar` | 源码包，仅供查看代码 / 调试 | `e4ec34bf11f0be05b9e7746eca281af9cd004690e205c18fe8ebf8a6ff8af98c` |
+| `cesium-fabric-0.3.17+26.2-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+
+校验方式：
+```
+sha256sum -c SHA256SUMS.txt
+```
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.2.jar SHA256` 对照上表。
+
+## 安装
+
+1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
+2. 把 `cesium-fabric-0.3.17+26.2.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
+4. **把已有世界转成 Cesium**：
+   - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
+   - 专用服务器：默认 `auto_convert=true` 会在启动时自动转换（日志会显示转换进度和 `World conversion finished successfully`）。
+5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+
+## 本版亮点（0.3.17）
+
+- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+- 修正专用服务器拒绝启动时提示里的一处措辞：原提示写「to convert it once **without starting the server**」，实际 `--cesiumConvertTo` 是**启动阶段先转换、然后继续正常启动服务器**，提示已改为与行为一致。
+
+## 近期已修（从 0.3.10 起的主要修复与优化）
+
+- **0.3.17** 用户手册；服务器拒开提示措辞修正。
+- **0.3.16** 转换性能：`AnvilData` 按区域文件缓存「存在性 + 大小」探测（原先每条记录 6 次 stat，占单条耗时 39%）。100k 区块 Anvil → Cesium 回导从约 25 s 降到约 8.5 s；100 万区块 SSD 回导从约 282 s 降到约 210 s。
+- **0.3.15** 编辑世界页按钮在控件列表被清空后会自动重新登记；专用服务器端到端回归扩展到 9 场景。
+- **0.3.14** 专用服务器拒开不再以「意外异常 + crash report + 退出码 0」出现，改为启动前预检、清楚的一行原因 + 处理办法，退出码 1；压缩数据库失败时进度不再把出错的单元算作完成。
+- **0.3.13** 非原版维度目录被预检拒开时，文案给出「仍在使用 → 转换」和「所属数据包/模组已移除 → 备份后删除目录」两条出路。
+- **0.3.12** 转换的 flush 节奏从每 16 条改为每 16,384 条落盘一次（修复百万区块转换在 HDD 上耗时数小时的问题，Cesium 方向提速约 14×）。
+- **0.3.11** 客户端进世界预检检查仍在运行的维护任务；压缩数据库改用独占实例 + 路径别名归一；纯 Fabric Loader 下英文界面不再变中文；F3 统计移到左列顶部不再压血条。
+
+## 数据与行为承诺
+
+- Anvil → Cesium 转换是「只补不覆盖」，不会覆盖 Cesium 里已有的记录。
+- Cesium → Anvil 是镜像导出，但被跳过、原样保留的坏记录不会被删（`*.db.skipped` 清单）。
+- 转换取消 / 失败会留下 `.converting` 标记，世界不会以半成品启动；重跑可续上。
+- 损坏记录的原始字节会被隔离到 `<库>.corrupt/`，不会直接丢弃。
+
+## 验证
+
+本发行版在最终 jar 上跑过：
+- 7 个无头回归探针：**198 项断言 0 失败**（跳过清单、MIRROR 防删、数据安全、客户端预检、P3 守卫、遗留维度文案、压缩进度等）。
+- 专用服务器端到端 9 场景：**32/32 通过**（已有世界运行、自动转换、CLI 转换、拒开、导出、重启、`--forceUpgrade`、`--recreateRegionFiles` 拒绝、非法参数）。
+- 100 万区块压测（SSD）：写入、5 轮启停、Compact、双向转换全部通过。
+- GUI 真机：中/英文拒开页、失败屏、小分辨率布局、F3 统计均验证通过。
+
+## 已知限制
+
+- 与 moonrise / c2me **不兼容**。
+- 数据库没有跨进程锁，不要让两个进程同时打开同一个世界。
+- 明文模式（`disable_compression=true`）转换后首次保存量大，可能触发原版 60 秒 watchdog，需要把 `server.properties` 的 `max-tick-time` 设为 `-1` 或调大。
+- 维护界面的「压缩数据库」按钮只在开发环境显示，正式安装包不显示。
+- `--recreateRegionFiles` 在 Cesium 世界无效（会被拒绝并警告）。
+- 回到原版需要先做一次「Cesium → Anvil」导出，然后删除 Cesium 库文件并移除模组（详见交付根目录 `USAGE.md`）。
+
+## 许可与来源
+
+- 许可：**LGPL-3.0**（随包附 `LICENSE`）。
+- 上游：[`CesiumMC/cesium-fabric`](https://github.com/CesiumMC/cesium-fabric)，作者 JellySquid、Yamayaki。
+- 本移植分支：`mc/26.2`（commit `906c14b`）。
+- 依赖：lmdbjava 0.9.4、zstd-jni 1.5.7-3（均内嵌在 jar 中）。

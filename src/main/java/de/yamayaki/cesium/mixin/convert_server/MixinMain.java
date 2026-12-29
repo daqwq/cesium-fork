@@ -1,0 +1,407 @@
+package de.yamayaki.cesium.mixin.convert_server;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.mojang.datafixers.DataFixer;
+import de.yamayaki.cesium.CesiumMod;
+import de.yamayaki.cesium.MCHelper;
+import de.yamayaki.cesium.maintenance.AbstractTask;
+import de.yamayaki.cesium.maintenance.WorldInfo;
+import de.yamayaki.cesium.maintenance.tasks.DatabaseConvert;
+import de.yamayaki.cesium.common.UpgradeFailureState;
+import joptsimple.OptionParser;
+import joptsimple.OptionSet;
+import joptsimple.OptionSpec;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.server.Main;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+@Mixin(Main.class)
+public class MixinMain {
+    @Unique private static final Logger LOGGER = LoggerFactory.getLogger(MixinMain.class);
+
+    @Unique private static OptionSpec<String> cesium$convertOption;
+
+    @Inject(
+            method = "main",
+            at = @At(
+                    value = "INVOKE_ASSIGN",
+                    target = "Ljoptsimple/OptionParser;accepts(Ljava/lang/String;)Ljoptsimple/OptionSpecBuilder;",
+                    ordinal = 0
+            ),
+            remap = false
+    )
+    private static void addConvertOption(
+            final String[] strings, final CallbackInfo ci, final @Local(ordinal = 0) OptionParser optionParser
+    ) {
+        cesium$convertOption = optionParser.accepts("cesiumConvertTo").withRequiredArg();
+    }
+
+    /**
+     * Runs everything that has to happen to the world before the server opens it, in a fixed order: an explicit
+     * {@code --cesiumConvertTo}, otherwise {@code auto_convert}, and then the open-guard pre-check. The three
+     * steps used to be three separate injectors at this same injection point, which left their order to
+     * Mixin's tie-breaking - and the pre-check must never run before a conversion that makes the world
+     * openable (R52).
+     */
+    @Inject(
+            method = "main",
+            at = @At(
+                    value = "INVOKE_ASSIGN",
+                    target = "Lnet/minecraft/core/LayeredRegistryAccess;compositeAccess()Lnet/minecraft/core/RegistryAccess$Frozen;"
+            )
+    )
+    private static void doConvert(
+            final String[] strings, final CallbackInfo ci, final @Local OptionSet optionSet,
+            final @Local LevelStorageSource.LevelStorageAccess levelAccess, final @Local RegistryAccess.Frozen registryAccess
+    ) {
+        if (optionSet.has(cesium$convertOption)) {
+            cesium$runCliConversion(optionSet, levelAccess, registryAccess);
+        } else {
+            cesium$runAutoConvert(levelAccess, registryAccess);
+        }
+
+        cesium$refuseUnopenableWorld(levelAccess, registryAccess);
+    }
+
+    @Unique
+    private static void cesium$runCliConversion(
+            final OptionSet optionSet, final LevelStorageSource.LevelStorageAccess levelAccess,
+            final RegistryAccess.Frozen registryAccess
+    ) {
+        // The documented values are lowercase, but the UI spells them "Cesium"/"Anvil" - accept any casing and
+        // surrounding whitespace instead of failing a conversion on a cosmetic difference.
+        final String argument = optionSet.valueOf(cesium$convertOption)
+                .trim()
+                .toLowerCase(Locale.ROOT);
+
+        final AbstractTask.Task task = switch (argument) {
+            case "cesium" -> AbstractTask.Task.TO_CESIUM;
+            case "anvil" -> AbstractTask.Task.TO_ANVIL;
+            default -> {
+                // A wrong argument value used to escape as a raw IllegalStateException stack trace; report it
+                // like the other CLI-level errors and bail out with a non-zero status instead.
+                LOGGER.error("--cesiumConvertTo expects 'cesium' or 'anvil', but got '{}'", argument);
+                System.exit(1);
+                yield null;
+            }
+        };
+
+        if (task == null) {
+            return; // Unreachable: System.exit above already ended the process.
+        }
+
+        doWorldConversion(task, levelAccess, registryAccess);
+    }
+
+    /**
+     * The {@code auto_convert} config option, honoured at the same point as {@code --cesiumConvertTo}: a
+     * dedicated server whose world is still vanilla Anvil converts it instead of having the open guard refuse
+     * the whole startup. Only the Anvil -> Cesium direction is automatic (a conversion that could delete
+     * Cesium data is never implicit), and an explicit {@code --cesiumConvertTo} on the command line always
+     * wins - the option then only documents what is happening anyway.
+     * <p>
+     * Failing the conversion still exits non-zero: starting a server on a half-converted world is exactly the
+     * situation the guard refuses, and the CLI-level error message is the one users already know.
+     */
+    @Unique
+    private static void cesium$runAutoConvert(
+            final LevelStorageSource.LevelStorageAccess levelAccess, final RegistryAccess.Frozen registryAccess
+    ) {
+        final boolean enabled;
+
+        try {
+            enabled = CesiumMod.config().autoConvert();
+        } catch (final Throwable configProblem) {
+            // onInitialize normally runs before Main.main; if it somehow did not, say so instead of crashing
+            // the launch with a bare "Config is not yet available".
+            LOGGER.warn("Could not read the Cesium config; auto_convert was not applied", configProblem);
+
+            return;
+        }
+
+        if (!enabled) {
+            return;
+        }
+
+        final WorldInfo worldInfo = MCHelper.createWorldInfo(registryAccess, levelAccess);
+        final List<java.nio.file.Path> dimensionPaths = Arrays.stream(worldInfo.levels())
+                .map(WorldInfo.DimensionInfo::path)
+                .collect(Collectors.toList());
+
+        if (!CesiumMod.worldNeedsConversion(worldInfo.root(), dimensionPaths)) {
+            return; // Fully converted (or brand new): nothing to do, the normal open path takes over.
+        }
+
+        LOGGER.info("auto_convert is enabled and the world is still in vanilla Anvil format - converting it to "
+                + "Cesium before the server starts (a re-run only fills missing records)");
+
+        doWorldConversion(AbstractTask.Task.TO_CESIUM, levelAccess, registryAccess);
+    }
+
+    /**
+     * Refuses a world the server's own open guard would refuse later, before any level is constructed.
+     * <p>
+     * Without this check the refusal surfaced as an {@code IllegalStateException} out of
+     * {@code ServerLevel}'s constructor: vanilla logged it as "Encountered an unexpected exception" with a
+     * full stack trace, wrote a crash report and exited with status 0 (vanilla's behaviour for any failed
+     * init, it never calls {@code System.exit}). For a server owner or a hosting panel that is a start-up
+     * failure reported as a clean stop (R52). An unconverted world with {@code auto_convert} disabled is an
+     * expected, recoverable state, so it is reported like the CLI-level errors: one clear message, exit 1.
+     * <p>
+     * The decision reuses {@link CesiumMod#normalOpenRefusal} - the exact rule the levels and the player list
+     * apply when they open their databases - for the registered dimensions only, so it can never refuse a
+     * world the server would have started. {@link #doConvert} calls it last, after an explicit
+     * {@code --cesiumConvertTo} or {@code auto_convert} had their chance to make the world openable.
+     */
+    @Unique
+    private static void cesium$refuseUnopenableWorld(
+            final LevelStorageSource.LevelStorageAccess levelAccess, final RegistryAccess.Frozen registryAccess
+    ) {
+        final String refusal;
+
+        try {
+            refusal = cesium$firstOpenRefusal(levelAccess, registryAccess);
+        } catch (final Throwable undecidable) {
+            // A pre-check that can not decide must not block the start-up itself: the per-database guards
+            // still apply when the storages open.
+            LOGGER.warn("Could not pre-check the world for the Cesium open guard; continuing", undecidable);
+            return;
+        }
+
+        if (refusal == null) {
+            return;
+        }
+
+        LOGGER.error("Refusing to start the server: {}", refusal);
+        LOGGER.error("To convert a vanilla Anvil world automatically on the next start, set \"auto_convert\" to "
+                + "true in config/cesium.json; or run the server with --cesiumConvertTo cesium: it converts the "
+                + "world during startup and then starts the server normally.");
+        System.exit(1);
+    }
+
+    /** The first reason the server's open guard would refuse this world, or {@code null} when it may start. */
+    @Unique
+    private static String cesium$firstOpenRefusal(
+            final LevelStorageSource.LevelStorageAccess levelAccess, final RegistryAccess.Frozen registryAccess
+    ) {
+        final WorldInfo worldInfo = MCHelper.createWorldInfo(registryAccess, levelAccess);
+
+        for (final WorldInfo.DimensionInfo dimension : worldInfo.levels()) {
+            final String refusal = CesiumMod.normalOpenRefusal(dimension.path(), "chunks");
+
+            if (refusal != null) {
+                return refusal;
+            }
+        }
+
+        return CesiumMod.normalOpenRefusal(worldInfo.root(), "players");
+    }
+
+    @Inject(
+            method = "main",
+            at = @At(
+                    value = "INVOKE_ASSIGN",
+                    target = "Lnet/minecraft/core/LayeredRegistryAccess;compositeAccess()Lnet/minecraft/core/RegistryAccess$Frozen;"
+            )
+    )
+    private static void cesium$refuseRecreateRegionFiles(
+            final String[] strings, final CallbackInfo ci, final @Local OptionSet optionSet,
+            final @Local LevelStorageSource.LevelStorageAccess levelAccess
+    ) {
+        // --recreateRegionFiles cannot work on a Cesium world: the upgrader writes through a storage worker that
+        // Cesium does not take over, so the datafixer output lands in a temporary region directory and is deleted
+        // on close. Main.forceUpgrade only waits for isFinished() and never inspects the status, so without this
+        // check the server would start normally after an upgrade that changed nothing at all.
+        // JOptSimple's has(String) resolves abbreviations (--forceUpgr) and single-dash long options
+        // (-forceUpgrade) exactly like the parser did; comparing the raw String[] missed those spellings.
+        if (optionSet == null || levelAccess == null
+                || !optionSet.has("forceUpgrade") || !optionSet.has("recreateRegionFiles")) {
+            return;
+        }
+
+        if (!CesiumMod.isCesiumWorld(levelAccess)) {
+            return;
+        }
+
+        LOGGER.error("Refusing to start: --recreateRegionFiles is not supported on a Cesium world. The upgraded "
+                + "data would be written to a temporary region directory and then discarded, so the world would "
+                + "keep its old data while the command reported success. Run --forceUpgrade without "
+                + "--recreateRegionFiles instead.");
+
+        System.exit(1);
+    }
+
+    /**
+     * {@code LevelStorageSource.validateAndCreateAccess} acquires {@code session.lock} and opens the world
+     * directory. When it fails (for example a world directory that is not writable) {@code Main.main}'s
+     * catch-all only logs "Failed to start the minecraft server" and returns normally, so a
+     * {@code --forceUpgrade} run whose upgrade never even started exited with status 0. Wrap the call and
+     * report a non-zero status for that case; ordinary starts keep vanilla's behaviour.
+     */
+    @WrapOperation(
+            method = "main",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/storage/LevelStorageSource;validateAndCreateAccess(Ljava/lang/String;)Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;"
+            )
+    )
+    private static LevelStorageSource.LevelStorageAccess cesium$forceUpgradeEntry(
+            final LevelStorageSource levelStorageSource, final String levelName,
+            final Operation<LevelStorageSource.LevelStorageAccess> original, final @Local OptionSet optionSet
+    ) {
+        Throwable failure = null;
+
+        try {
+            return original.call(levelStorageSource, levelName);
+        } catch (final Throwable t) {
+            failure = t;
+        }
+
+        if (optionSet == null || !optionSet.has("forceUpgrade")) {
+            // Same exception Main.main would have caught: keep its existing logging and exit status.
+            if (failure instanceof RuntimeException runtimeFailure) {
+                throw runtimeFailure;
+            }
+
+            if (failure instanceof Error error) {
+                throw error;
+            }
+
+            throw new RuntimeException(failure);
+        }
+
+        LOGGER.error("The world could not be opened for --forceUpgrade, so the upgrade did not run; refusing to "
+                + "report success. See the preceding error for the cause (for example an unwritable world directory, "
+                + "a locked session.lock or unreadable files).", failure);
+
+        System.exit(1);
+        throw new RuntimeException(failure); // Unreachable after a normal System.exit.
+    }
+
+    /**
+     * Main.forceUpgrade only waits for isFinished(); it does not distinguish FINISHED from FAILED and then starts
+     * the server anyway. The upgrader records Cesium failures separately, including a final LMDB commit that
+     * returned normally but could not flush. Refuse to boot in that case instead of claiming a successful upgrade.
+     */
+    @WrapOperation(
+            method = "main",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/server/Main;forceUpgrade(Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lcom/mojang/datafixers/DataFixer;ZLjava/util/function/BooleanSupplier;Lnet/minecraft/core/RegistryAccess;Z)V"
+            )
+    )
+    private static void cesium$forceUpgrade(
+            final LevelStorageSource.LevelStorageAccess levelAccess, final DataFixer dataFixer,
+            final boolean eraseCache, final BooleanSupplier keepRunning, final RegistryAccess registryAccess,
+            final boolean recreateRegionFiles, final Operation<Void> original
+    ) {
+        // BEFORE the constructor/thread inside forceUpgrade can report anything. This also isolates repeated runs
+        // in an embedded JVM; an ordinary CLI process still gets exactly the same begin -> consume lifecycle.
+        UpgradeFailureState.begin();
+        Throwable failure = null;
+
+        try {
+            original.call(levelAccess, dataFixer, eraseCache, keepRunning, registryAccess, recreateRegionFiles);
+        } catch (final Throwable t) {
+            // An AFTER injection is skipped when the constructor or close throws. Main.main catches that exception
+            // and returns normally (exit 0), so handle the complete call here rather than only its normal return.
+            failure = t;
+            UpgradeFailureState.markFailed();
+            LOGGER.error("The world upgrade failed before it could finish", t);
+        }
+
+        if (UpgradeFailureState.consume()) {
+            LOGGER.error("The world upgrade failed; refusing to start the server on an incompletely upgraded world. "
+                    + "See the preceding Cesium/WorldUpgrader error for the cause. No success is reported.");
+
+            System.exit(1);
+        }
+
+        if (failure != null) {
+            // Unreachable after a normal System.exit, but preserve the original failure if an embedding suppresses it.
+            if (failure instanceof RuntimeException runtimeFailure) {
+                throw runtimeFailure;
+            }
+
+            if (failure instanceof Error error) {
+                throw error;
+            }
+
+            throw new RuntimeException(failure);
+        }
+    }
+
+    @Unique
+    private static void doWorldConversion(
+            final AbstractTask.Task task,
+            final LevelStorageSource.LevelStorageAccess levelAccess,
+            final RegistryAccess registryAccess
+    ) {
+        final DatabaseConvert converter;
+
+        try {
+            converter = new DatabaseConvert(task, MCHelper.createWorldInfo(registryAccess, levelAccess));
+        } catch (final Throwable t) {
+            // The maintenance guard refuses a second task on the same world (and a task while the world is
+            // open). Report that as a one-line CLI error instead of a stack trace.
+            LOGGER.error("Could not start the world conversion: {}", t.getMessage());
+
+            System.exit(1);
+
+            return;
+        }
+
+        final Logger logger = converter.logger();
+
+        logger.info("Starting world conversion ...");
+
+        while (converter.running()) {
+            final double percentage = Math.floor(converter.percentage() * 100);
+
+            final int total = converter.totalElements();
+            final int current = converter.currentElement();
+
+            logger.info("{}% completed ({} / {} elements) ...", percentage, current, total);
+
+            try { Thread.sleep(200L); } catch (final InterruptedException ignored) {
+                // The progress loop is not interrupted in practice, but dropping the flag would hide a real
+                // shutdown request from whatever runs next on this thread.
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        // A failed conversion must not look like a finished one. Continuing here would start the server on a
+        // half-converted world, so bail out with a non-zero status instead.
+        if (converter.failed()) {
+            logger.error("World conversion FAILED, the world was left partially converted!", converter.failure());
+
+            System.exit(1);
+        }
+
+        // A skip is not a failure (vanilla regenerates unreadable data too), but the run did not move everything
+        // it was asked to - say so instead of printing a plain success line.
+        final int skipped = converter.skippedRecords();
+
+        if (skipped > 0) {
+            logger.warn("World conversion finished, but {} unreadable source record(s) were skipped. Their source "
+                    + "data was left untouched and those records start fresh in the converted world.", skipped);
+        } else {
+            logger.info("World conversion finished successfully.");
+        }
+    }
+}

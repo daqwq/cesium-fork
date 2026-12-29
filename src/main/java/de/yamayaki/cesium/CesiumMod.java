@@ -1,0 +1,1126 @@
+package de.yamayaki.cesium;
+
+import de.yamayaki.cesium.common.DatabaseSpec;
+import de.yamayaki.cesium.common.lmdb.LMDBInstance;
+import de.yamayaki.cesium.common.spec.PlayerDatabaseSpecs;
+import de.yamayaki.cesium.common.spec.WorldDatabaseSpecs;
+import de.yamayaki.cesium.maintenance.MaintenanceGuard;
+import org.lmdbjava.ByteArrayProxy;
+import org.lmdbjava.Dbi;
+import org.lmdbjava.Env;
+import org.lmdbjava.EnvFlags;
+import org.lmdbjava.Txn;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
+import de.yamayaki.cesium.common.CesiumText;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.spongepowered.asm.mixin.MixinEnvironment;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+public class CesiumMod implements ModInitializer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(CesiumMod.class);
+
+    private static final DatabaseSpec<?, ?>[] worldSpecs = new DatabaseSpec[]{
+            WorldDatabaseSpecs.CHUNK_DATA,
+            WorldDatabaseSpecs.POI,
+            WorldDatabaseSpecs.ENTITY
+    };
+    private static final DatabaseSpec<?, ?>[] playerSpecs = new DatabaseSpec[]{
+            PlayerDatabaseSpecs.PLAYER_DATA,
+            PlayerDatabaseSpecs.ADVANCEMENTS,
+            PlayerDatabaseSpecs.STATISTICS
+    };
+
+    /**
+     * One live environment per database file. An LMDB environment keeps its file memory-mapped, so a second
+     * open on a mapped file fails with ERROR_USER_MAPPED_FILE (1224) on Windows. That is exactly what the
+     * world upgrader used to do: chunks, poi and entity data all live in the same chunks.db, but every
+     * storage kind opens (and only conditionally closes) its own environment - the second kind could not
+     * even initialise. Reusing the live environment per file removes the second open entirely, and a
+     * leaked environment is simply picked up (and later closed) by the next consumer of that file.
+     */
+    private static final Map<Path, LMDBInstance> OPEN_DATABASES = new ConcurrentHashMap<>();
+
+    /**
+     * Per-file lock for the open/close handshake. A striped array instead of a map so it never grows.
+     * <p>
+     * {@code ConcurrentHashMap.compute} used to serialise this, but its lock covers a whole hash bin: sleeping
+     * up to five seconds inside the remapping function blocked unrelated database files that happened to hash
+     * to the same bin, and the native open ran under that lock as well.
+     */
+    private static final int OPEN_LOCK_COUNT = 64;
+    private static final Object[] OPEN_LOCKS = new Object[OPEN_LOCK_COUNT];
+
+    static {
+        for (int index = 0; index < OPEN_LOCKS.length; index++) {
+            OPEN_LOCKS[index] = new Object();
+        }
+    }
+
+    /**
+     * How long {@link #openDB} tolerates a close of the same file making NO progress before treating it as stuck.
+     * A close normally takes milliseconds, but its final commit on a large or slow disk can take seconds - and
+     * wrongly declaring the file "still mapped" makes the world impossible to open until a restart. This is a
+     * stall window, not an absolute deadline: as long as the teardown keeps committing, the wait continues.
+     */
+    private static final long CLOSE_WAIT_MILLIS = 15000L;
+
+    /**
+     * Absolute ceiling for waiting on a teardown that keeps reporting progress. A close that has been committing
+     * for this long is not going to finish inside any reasonable user-visible pause; giving up produces a clear
+     * "did not shut down cleanly" message instead of a hung world-open.
+     */
+    private static final long CLOSE_WAIT_HARD_MILLIS = 180000L;
+
+    private static CesiumConfig cesiumConfig;
+
+    @Override
+    public void onInitialize() {
+        var configPath = FabricLoader.getInstance()
+                .getConfigDir()
+                .resolve("cesium.json");
+
+        cesiumConfig = new CesiumConfig.Loader(configPath).get();
+
+        if (FabricLoader.getInstance().isDevelopmentEnvironment()) {
+            MixinEnvironment.getCurrentEnvironment().audit();
+        }
+    }
+
+    /**
+     * How a database may be opened.
+     */
+    private enum OpenMode {
+        /** Normal world open: the other compression format must not be silently shadowed. */
+        NORMAL,
+        /** Target of a conversion: the database is allowed to be created in the configured format. */
+        CONVERSION_TARGET,
+        /** Source of a conversion: the database has to exist already, creating an empty one is never correct. */
+        CONVERSION_SOURCE
+    }
+
+    public static @NotNull LMDBInstance openWorldDB(@NotNull final Path dimensionPath) {
+        return openDB(dimensionPath, "chunks", worldSpecs, OpenMode.NORMAL);
+    }
+
+    public static @NotNull LMDBInstance openPlayerDB(@NotNull final Path worldPath) {
+        return openDB(worldPath, "players", playerSpecs, OpenMode.NORMAL);
+    }
+
+    /**
+     * Opens the chunk database for a conversion task.
+     * <p>
+     * A conversion writes the format the user selected right now, and its target database by definition does
+     * not exist yet - which is exactly the situation the compression guard rejects for a running world. Without
+     * this flag the guard also blocked its own documented remedy ("re-import the database"): switching
+     * {@code disable_compression} and converting back could never create the new-format file, because the
+     * old-format one was still there.
+     */
+    public static @NotNull LMDBInstance openWorldDBForConversion(@NotNull final Path dimensionPath) {
+        return openDB(dimensionPath, "chunks", worldSpecs, OpenMode.CONVERSION_TARGET);
+    }
+
+    public static @NotNull LMDBInstance openPlayerDBForConversion(@NotNull final Path worldPath) {
+        return openDB(worldPath, "players", playerSpecs, OpenMode.CONVERSION_TARGET);
+    }
+
+    /**
+     * Opens the chunk database a conversion reads from.
+     * <p>
+     * Unlike a conversion target, a source must already exist. Without this check a Cesium -> Anvil run on a
+     * world whose database sits in the other compression format (or that was never converted at all) created a
+     * fresh empty database, enumerated zero records and reported a successful conversion - leaving an empty file
+     * behind that later makes the normal-open guard believe the world is in the configured format.
+     */
+    public static @NotNull LMDBInstance openWorldDBForConversionSource(@NotNull final Path dimensionPath) {
+        return openDB(dimensionPath, "chunks", worldSpecs, OpenMode.CONVERSION_SOURCE);
+    }
+
+    public static @NotNull LMDBInstance openPlayerDBForConversionSource(@NotNull final Path worldPath) {
+        return openDB(worldPath, "players", playerSpecs, OpenMode.CONVERSION_SOURCE);
+    }
+
+    /**
+     * Opens a database EXCLUSIVELY for an operation that replaces the file underneath it (compaction), without
+     * publishing it in {@link #OPEN_DATABASES} (R46-06).
+     * <p>
+     * The normal {@link #openDB} reuses one live environment per file, so a task that received a cached instance
+     * and closed it after its compact copy would tear the environment out from under any other live holder. A
+     * maintenance task may only start while the world is provably closed ({@link MaintenanceGuard} refuses a task
+     * over any open database), so this exclusive open is the sole holder by construction - and because it is not
+     * in the shared table, a world opened from another path spelling can never be handed a handle this task
+     * closes. The caller owns the lifecycle: use it, then {@link LMDBInstance#close()} it.
+     * <p>
+     * The same format guards as a normal open still apply (a database in the other compression format is refused);
+     * creating the database is allowed, matching the normal open's fresh-world behaviour.
+     */
+    public static @NotNull LMDBInstance openWorldDBExclusive(@NotNull final Path dimensionPath) {
+        return openDBExclusive(dimensionPath, "chunks", worldSpecs);
+    }
+
+    public static @NotNull LMDBInstance openPlayerDBExclusive(@NotNull final Path worldPath) {
+        return openDBExclusive(worldPath, "players", playerSpecs);
+    }
+
+    private static @NotNull LMDBInstance openDBExclusive(@NotNull final Path dbBasePath, @NotNull final String dbName, @NotNull final DatabaseSpec<?, ?>[] dbSpecs) {
+        final Path absBase = MaintenanceGuard.canonical(dbBasePath);
+
+        return MaintenanceGuard.withOpenGuard(absBase, () -> {
+            final Path dbFile = absBase.resolve(dbFileName(dbName));
+
+            // Same format guard as the normal open: refuse to compact against a database of the other compression
+            // format. (The compaction task additionally pre-checks the file name itself before ever calling this.)
+            final String refusal = normalOpenRefusal(absBase, dbName);
+
+            if (refusal != null) {
+                throw new IllegalStateException(refusal);
+            }
+
+            try {
+                FileHelper.ensureDirectory(absBase);
+            } catch (final IOException i) {
+                throw new RuntimeException("Could not open database", i);
+            }
+
+            return new LMDBInstance(dbFile, dbSpecs, config().logMapGrows(), cesiumConfig.isUncompressed(), false);
+        });
+    }
+
+    private static @NotNull LMDBInstance openDB(@NotNull final Path dbBasePath, @NotNull final String dbName, @NotNull final DatabaseSpec<?, ?>[] dbSpecs, @NotNull final OpenMode mode) {
+        final Path absBase = MaintenanceGuard.canonical(dbBasePath);
+        final Path dbFile = absBase.resolve(dbFileName(dbName));
+
+        // An earlier open may still be tearing the same file down, and that teardown can take a while on a slow
+        // disk. The wait happens HERE, outside every lock, and is retried if a teardown starts in the window
+        // between the wait and the guarded open. Neither the maintenance guard's global lock nor the per-file lock
+        // may ever be held while sleeping: openDBLocked used to wait inside both, so one world's stuck teardown
+        // froze a maintenance-task start on every other world too - on the render thread.
+        final long deadline = System.currentTimeMillis() + CLOSE_WAIT_HARD_MILLIS;
+
+        while (true) {
+            final LMDBInstance pending = OPEN_DATABASES.get(dbFile);
+
+            if (pending != null && pending.closed() && !pending.teardownComplete()
+                    && !waitForTeardown(pending, dbFile, deadline)) {
+                throw teardownFailed(dbFile);
+            }
+
+            try {
+                // Every open runs under the maintenance guard: a maintenance task that is still running holds
+                // this world's databases open (and after an asynchronous cancel its canceller thread may still be
+                // draining the worker). Refusing to open is the only safe answer - sharing an environment the
+                // task is about to close leaves the server reading and writing a closed environment. The check
+                // and the open form one critical section, so a task can neither start between them nor slip in
+                // mid-open. Only the owning task's worker is allowed through (see MaintenanceGuard's token).
+                return MaintenanceGuard.withOpenGuard(absBase, () -> openDBLocked(absBase, dbName, dbSpecs, mode));
+            } catch (final TeardownInProgress retry) {
+                // A close started between the wait above and the guarded open, so the wait has to happen again -
+                // still outside the locks. The absolute deadline keeps this bounded.
+                if (System.currentTimeMillis() >= deadline) {
+                    throw teardownFailed(dbFile);
+                }
+            }
+        }
+    }
+
+    /**
+     * Control-flow signal: the instance the caller wanted is still being torn down, so the wait has to be redone
+     * outside the locks. Never escapes {@link #openDB}.
+     */
+    private static final class TeardownInProgress extends RuntimeException {
+        private TeardownInProgress() {
+            // No stack trace: this is a retry signal on a hot path, not an error.
+            super(null, null, false, false);
+        }
+    }
+
+    private static IllegalStateException teardownFailed(final Path dbFile) {
+        return new IllegalStateException("The LMDB environment for " + dbFile + " did not shut down cleanly "
+                + "(its file is probably still mapped); restart the game before opening this world again.");
+    }
+
+    /**
+     * Opens (or reuses) the database for one world. Callers must hold the maintenance guard (see
+     * {@link #openDB}); this method only serialises per file.
+     * <p>
+     * Contract for the cached instance returned here: it stays open until some caller closes it or the
+     * process ends. The check {@code !existing.closed()} and the return happen under the per-file lock,
+     * so they are atomic - but the lock is released as soon as this method returns, and another thread
+     * may close the instance in that window. A caller that can race with a concurrent close (a
+     * maintenance task draining while the server opens the same world) must recheck
+     * {@code instance.closed()} after receiving it, or tolerate an {@code AlreadyClosedException}.
+     * In the normal single-world lifecycle the server thread serialises opens and closes, so the race
+     * is unreachable today (M2 - documented rather than fixed, because any fix would either hold the
+     * lock across the caller's whole use or hand out a lease, both of which are bigger changes than
+     * the risk warrants).
+     */
+    private static @NotNull LMDBInstance openDBLocked(@NotNull final Path dbBasePath, @NotNull final String dbName, @NotNull final DatabaseSpec<?, ?>[] dbSpecs, @NotNull final OpenMode mode) {
+        final Path absBase = MaintenanceGuard.canonical(dbBasePath);
+        final Path dbFile = absBase.resolve(dbFileName(dbName));
+
+        // Per-file serialisation. Holding this across the teardown wait only blocks other users of the same
+        // file (which could not be opened anyway while it is still mapped), never unrelated databases.
+        synchronized (openLock(dbFile)) {
+            final LMDBInstance existing = OPEN_DATABASES.get(dbFile);
+
+            if (existing != null) {
+                if (!existing.closed()) {
+                    return existing;
+                }
+
+                // A close is still running. Never wait here: this method runs inside the maintenance guard's
+                // global lock and the per-file lock, and sleeping under them would freeze unrelated worlds (and
+                // the render thread) for the whole teardown. Signal the caller to wait again outside them.
+                if (!existing.teardownComplete()) {
+                    throw new TeardownInProgress();
+                }
+
+                // Fully closed: forget it instead of keeping a dead instance in the table forever.
+                OPEN_DATABASES.remove(dbFile, existing);
+            }
+
+            // Reading from a conversion source must never create anything: an empty source database enumerates
+            // zero records, so the conversion would "succeed" while exporting nothing (and the new empty file
+            // would later hide the real database from the normal-open guard).
+            if (mode == OpenMode.CONVERSION_SOURCE && !Files.exists(dbFile)) {
+                final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
+
+                if (Files.exists(otherFile)) {
+                    throw new IllegalStateException(formatMismatchMessage(dbFile, otherFile));
+                }
+
+                throw new IllegalStateException("There is no Cesium database at " + dbFile
+                        + " to read from; the world has not been converted to Cesium yet.");
+            }
+
+            // M1 guard: a conversion target is written in the format the config selects right now. If a
+            // database of the other format is still present, silently creating the new one would leave the
+            // old Cesium data (including the play progress made since the conversion) disconnected: the
+            // world would keep running on the new database, which only holds the stale Anvil snapshot.
+            // Refuse and tell the user to delete the old database first.
+            if (mode == OpenMode.CONVERSION_TARGET) {
+                final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
+
+                if (Files.exists(otherFile)) {
+                    throw new IllegalStateException("Found " + otherFile.getFileName()
+                            + " but the current config selects " + dbFile.getFileName()
+                            + ". A conversion would create the new format next to the old one and silently "
+                            + "disconnect the data in the old database. Delete " + otherFile.getFileName()
+                            + " first (the old Cesium data is no longer read once the new database exists), "
+                            + "or restore 'disable_compression' in cesium.json to convert into the existing format.");
+                }
+            }
+
+            try {
+                FileHelper.ensureDirectory(dbBasePath);
+            } catch (final IOException i) {
+                throw new RuntimeException("Could not open database", i);
+            }
+
+            // A world written in one compression mode is stored under a different file name than the other mode.
+            // Silently creating the other (empty) file makes the world look freshly generated - every chunk,
+            // entity, POI and player entry appears to be gone while the real database sits right next to it.
+            if (mode == OpenMode.NORMAL) {
+                final String refusal = normalOpenRefusal(dbBasePath, dbName);
+
+                if (refusal != null) {
+                    throw new IllegalStateException(refusal);
+                }
+            }
+
+            // A conversion SOURCE is opened strictly read-only (MDB_RDONLY, no MDB_CREATE, no mapSize change) so
+            // counting or exporting from it can never create missing buckets or write into the source file.
+            final boolean readOnlySource = mode == OpenMode.CONVERSION_SOURCE;
+            final LMDBInstance created = new LMDBInstance(dbFile, dbSpecs, config().logMapGrows(), cesiumConfig.isUncompressed(), readOnlySource);
+
+            OPEN_DATABASES.put(dbFile, created);
+
+            return created;
+        }
+    }
+
+    /**
+     * Why a *normal* (non-conversion) open of {@code dbBasePath} must be refused, or {@code null} when the
+     * open can proceed.
+     * <p>
+     * Two refusals exist, both for the same reason: opening would silently produce an empty database while the
+     * real data sits right next to it.
+     * <ol>
+     * <li>a database in the other compression format exists (the configured one was renamed by a config
+     * toggle), and</li>
+     * <li>the world has never been converted at all - its data is still in vanilla Anvil files, so creating an
+     * empty database would regenerate the world from the seed and hide every built chunk and player record.</li>
+     * </ol>
+     * Shared by the server open path ({@code openDBLocked}) and the client pre-check so both use one message.
+     */
+    public static @Nullable String normalOpenRefusal(final Path dbBasePath, final String dbName) {
+        final Refusal refusal = openRefusal(dbBasePath, dbName);
+
+        if (refusal == null) {
+            return null;
+        }
+
+        final Path dbFile = refusal.dbFile();
+
+        return switch (refusal.kind()) {
+            case IN_PROGRESS -> "The conversion of " + dbFile.getFileName() + " did not complete (its marker is still "
+                    + "present). Opening the partial database would expose an empty or incomplete world. Run "
+                    + "'Anvil -> Cesium' again to resume it, or delete the incomplete database and marker first.";
+            case EMPTY_LEFTOVER -> "The Cesium database at " + dbFile + " contains no committed records while the "
+                    + "vanilla Anvil data still exists. This is the remains of an interrupted conversion. Run "
+                    + "'Anvil -> Cesium' again to resume it (existing records are preserved), or delete the empty "
+                    + "database first.";
+            case MISMATCH -> formatMismatchMessage(dbFile, refusal.otherFile());
+            case ANVIL_UNCONVERTED -> "The world at " + dbBasePath + " is still in vanilla Anvil format (its Cesium "
+                    + "database does not exist yet). Opening it now would start from an empty database and hide the "
+                    + "existing data. Convert the world first - world list, Edit, Cesium Maintenance, 'Anvil -> "
+                    + "Cesium' - or run the server with --cesiumConvertTo cesium.";
+        };
+    }
+
+    /** Why an open must be refused, in a form both the server message and the client screen can render. */
+    private enum RefusalKind {
+        IN_PROGRESS,
+        EMPTY_LEFTOVER,
+        MISMATCH,
+        ANVIL_UNCONVERTED
+    }
+
+    private record Refusal(RefusalKind kind, Path dbFile, Path otherFile) {
+    }
+
+    /**
+     * The single source of truth for "may this database be opened normally?".
+     * <p>
+     * The client pre-check used to re-implement only half of these checks, so a conversion cancelled in the GUI
+     * left a marked, partially filled database that the client happily opened - and the server thread then failed
+     * with a crash report instead of the recoverable screen this check exists for. Both callers now share one
+     * decision and only differ in how they phrase it.
+     */
+    private static @Nullable Refusal openRefusal(final Path dbBasePath, final String dbName) {
+        final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
+
+        if (Files.exists(conversionMarker(dbFile))) {
+            return new Refusal(RefusalKind.IN_PROGRESS, dbFile, null);
+        }
+
+        if (Files.exists(dbFile)) {
+            // Older releases did not leave a marker. A first conversion killed before its initial commit still
+            // produced a perfectly valid empty LMDB file; existence alone therefore is not proof of conversion.
+            // Inspect only when vanilla data is still next to it, and never on every healthy open unnecessarily.
+            if (hasVanillaAnvilData(dbBasePath, dbName) && databaseHasNoCommittedRecord(dbFile)) {
+                // An empty PLAYER database is only suspicious when the world was not converted either. A
+                // conversion skips a player whose .dat cannot be read, so an empty players.db next to leftover
+                // .dat files is a legitimate outcome; refusing it left the user with no way forward (running the
+                // conversion again skips the same file, deleting the database falls back to "not converted").
+                if ("players".equals(dbName) && worldHasCesiumData(dbBasePath.getParent())) {
+                    return null;
+                }
+
+                return new Refusal(RefusalKind.EMPTY_LEFTOVER, dbFile, null);
+            }
+
+            return null;
+        }
+
+        final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
+
+        if (Files.exists(otherFile)) {
+            return new Refusal(RefusalKind.MISMATCH, dbFile, otherFile);
+        }
+
+        if (hasVanillaAnvilData(dbBasePath, dbName)) {
+            return new Refusal(RefusalKind.ANVIL_UNCONVERTED, dbFile, null);
+        }
+
+        return null;
+    }
+
+    /**
+     * Client-side world-open pre-check. The integrated server constructs its levels on its own thread, and a
+     * failure there ends in a crash report and the whole client exiting - the same refusal that is a graceful
+     * log line on a dedicated server. The open flow calls this before it starts any server thread and shows the
+     * refusal as a screen instead (see MixinWorldOpenFlows).
+     * <p>
+     * Returns a translatable {@link Component} (localised through the language files) instead of the English
+     * {@link #normalOpenRefusal} string, which stays reserved for server logs and exception messages.
+     *
+     * @return the refusal message, or {@code null} when the world may be opened
+     */
+    public static @Nullable Component clientRefusalComponent(final LevelStorageSource.LevelStorageAccess levelAccess) {
+        try {
+            // A maintenance task that has registered but not opened its database yet leaves no trace on disk,
+            // so the disk checks below would let the open through and withOpenGuard would then reject it on the
+            // integrated-server thread - a crash report instead of this screen. Check the live task registry
+            // FIRST (R46C-03); withOpenGuard stays the final backstop.
+            final Path worldRoot = levelAccess.getLevelPath(LevelResource.ROOT);
+
+            if (MaintenanceGuard.isTaskRunningUnder(worldRoot)) {
+                return CesiumText.of("cesium.refusal.task_running",
+                        "该世界正在执行 Cesium 维护任务（转换或压缩）。任务结束前无法进入世界：请等待任务完成，或在维护界面取消任务后再进入。");
+            }
+
+            // Check every dimension the SERVER will open a database for, not just the overworld. A world where
+            // only some dimensions were converted would otherwise pass this pre-check and fail later on the
+            // integrated-server thread - a crash report, not the recoverable AlertScreen this screen exists for.
+            //
+            // The list is the vanilla trio plus every dimension directory on disk that still looks unconverted
+            // (see dimensionStoragePaths). It deliberately does not load the world stem: that is a full datapack
+            // reload and this method runs on the render thread.
+            for (final Path dimensionPath : dimensionStoragePaths(levelAccess)) {
+                final Component dimensionRefusal = refusalComponent(dimensionPath, "chunks");
+
+                if (dimensionRefusal != null) {
+                    // R46C-04: a directory outside the vanilla trio may be the leftover of a dimension whose
+                    // datapack or mod was removed. The server never opens such a directory and the maintenance
+                    // conversion only processes REGISTERED dimensions, so the regular "convert it first" advice
+                    // would send the user in a circle: the conversion skips the folder and the world stays
+                    // refused. Those directories get a message that also explains the removal way out.
+                    return isVanillaDimension(levelAccess, dimensionPath)
+                            ? dimensionRefusal
+                            : customDimensionRefusal(levelAccess, dimensionPath);
+                }
+            }
+
+            final Path playerRoot = levelAccess.getLevelPath(LevelResource.PLAYER_DATA_DIR).getParent();
+
+            return refusalComponent(playerRoot, "players");
+        } catch (final Throwable t) {
+            // A pre-check that can not decide must never break world opening itself; the per-database guards
+            // still apply when the storages open.
+            LOGGER.warn("Could not pre-check the world for the Cesium open guard; continuing", t);
+
+            return null;
+        }
+    }
+
+    /** Whether {@code dimensionPath} is the storage directory of one of the three vanilla dimensions. */
+    private static boolean isVanillaDimension(final LevelStorageSource.LevelStorageAccess levelAccess, final Path dimensionPath) {
+        final Path canonical = MaintenanceGuard.canonical(dimensionPath);
+
+        return canonical.equals(MaintenanceGuard.canonical(levelAccess.getDimensionPath(Level.OVERWORLD)))
+                || canonical.equals(MaintenanceGuard.canonical(levelAccess.getDimensionPath(Level.NETHER)))
+                || canonical.equals(MaintenanceGuard.canonical(levelAccess.getDimensionPath(Level.END)));
+    }
+
+    /**
+     * Refusal text for a dimension directory outside the vanilla trio (see {@link #clientRefusalComponent}).
+     * <p>
+     * The directory is shown relative to the world folder: the full absolute path used by the vanilla-dimension
+     * messages is long enough to push the AlertScreen past the Back button on a 426x240 logical screen.
+     */
+    private static Component customDimensionRefusal(final LevelStorageSource.LevelStorageAccess levelAccess, final Path dimensionPath) {
+        final Path worldRoot = MaintenanceGuard.canonical(levelAccess.getLevelPath(LevelResource.ROOT));
+        Path shown = MaintenanceGuard.canonical(dimensionPath);
+
+        if (shown.startsWith(worldRoot)) {
+            shown = worldRoot.relativize(shown);
+        }
+
+        return CesiumText.of("cesium.refusal.custom_dimension",
+                "维度目录 %s 的数据还不能以 Cesium 打开（尚未转换、转换被中断，或压缩格式与当前配置不一致）。"
+                        + "如果这个维度仍在使用，请到 世界列表 → 编辑 → Cesium 维护 执行“Anvil → Cesium”；"
+                        + "如果它所属的数据包或模组已经被移除，维护转换不会处理这个目录："
+                        + "请先备份，再删除该目录（连同其中的 .converting 标记文件）后重新进入世界。",
+                shown.toString());
+    }
+
+    /**
+     * The storage directory of every dimension the client pre-check must inspect: the vanilla trio plus every
+     * dimension directory on disk that still looks unconverted.
+     * <p>
+     * The level-stem registry would be the cleanest authority, but reading it means a full world-stem load
+     * (datapacks, registries), and this runs on the RENDER THREAD at the head of the open flow - a large modpack
+     * would freeze the game behind a progress bar that does not move. Scanning directories costs one list per
+     * level.
+     * <p>
+     * The scan is filtered to the dimensions the server would refuse to open. It must use the SAME decision as
+     * {@link #normalOpenRefusal} (via {@link #openRefusal}); filtering on "no database at all" used to drop every
+     * dimension that already had a {@code chunks.db}, including the interrupted ones the client guard exists to
+     * catch. With that filter, a cancelled conversion left a marked / empty / format-mismatched database that
+     * the server refused but the client opened - and the failure landed on the integrated-server thread as a
+     * crash report instead of the recoverable refusal screen.
+     * <p>
+     * A healthy converted dimension (no Anvil data left next to a populated database) produces no refusal and
+     * is skipped here as well, so a stray directory still can not make a healthy world unopenable.
+     */
+    private static List<Path> dimensionStoragePaths(final LevelStorageSource.LevelStorageAccess levelAccess) {
+        final List<Path> paths = new java.util.ArrayList<>();
+
+        for (final Path dimensionPath : allDimensionStoragePaths(levelAccess)) {
+            if (!paths.contains(dimensionPath) && openRefusal(dimensionPath, "chunks") != null) {
+                paths.add(dimensionPath);
+            }
+        }
+
+        return paths;
+    }
+
+    /**
+     * Every directory on disk that is a dimension storage directory: the vanilla trio, plus each directory under
+     * {@code dimensions/<namespace>/} that contains dimension data.
+     * <p>
+     * A dimension's Identifier path may contain {@code '/'} (vanilla builds its folder with
+     * {@code Identifier.resolveAgainst}, which resolves the whole path string at once), so a dimension can live at
+     * {@code dimensions/<ns>/a/b}. The walk therefore descends until it finds a directory that actually holds
+     * {@code region/}, {@code poi/}, {@code entities/} or a Cesium database, and treats that as a dimension - a
+     * fixed two-level scan silently missed nested dimensions.
+     */
+    private static List<Path> allDimensionStoragePaths(final LevelStorageSource.LevelStorageAccess levelAccess) {
+        final List<Path> paths = new java.util.ArrayList<>();
+
+        // The vanilla trio always counts, even if their directory does not exist yet.
+        paths.add(levelAccess.getDimensionPath(Level.OVERWORLD));
+        paths.add(levelAccess.getDimensionPath(Level.NETHER));
+        paths.add(levelAccess.getDimensionPath(Level.END));
+
+        final Path dimensionsRoot = levelAccess.getLevelPath(LevelResource.ROOT)
+                .normalize()
+                .resolve("dimensions");
+
+        if (!Files.isDirectory(dimensionsRoot)) {
+            return paths;
+        }
+
+        try (final var namespaces = Files.list(dimensionsRoot)) {
+            final java.util.Set<Path> visited = new java.util.HashSet<>();
+
+            for (final Path namespace : namespaces.filter(Files::isDirectory).toList()) {
+                collectDimensionDirectories(namespace, paths, 0, visited);
+            }
+        } catch (final IOException e) {
+            LOGGER.warn("Could not enumerate the dimension directories under {}; the pre-check covers the "
+                    + "vanilla dimensions only", dimensionsRoot, e);
+        }
+
+        return paths;
+    }
+
+    /**
+     * Depth guard for {@link #collectDimensionDirectories}. Not a fixed two-level guess: an Identifier path may
+     * contain any number of {@code /} segments, so only a genuinely unreachable depth is cut off.
+     */
+    private static final int MAX_DIMENSION_DEPTH = 64;
+
+    /** Convenience overload for callers (and tests) that only need one walk. */
+    private static void collectDimensionDirectories(final Path directory, final List<Path> out, final int depth) {
+        collectDimensionDirectories(directory, out, depth, new java.util.HashSet<>());
+    }
+
+    /**
+     * Walks down from {@code directory} until it finds dimension data, collecting each such directory and not
+     * descending below it. See {@link #allDimensionStoragePaths}.
+     * <p>
+     * Visited directories are tracked by their real path: a directory junction or symlink can point back up the
+     * tree, and following it used to recurse until the depth limit, adding the same dimension again and again
+     * (and, for an unrelated link, scanning outside {@code dimensions/}).
+     */
+    private static void collectDimensionDirectories(final Path directory, final List<Path> out, final int depth,
+                                                    final java.util.Set<Path> visited) {
+        if (depth > MAX_DIMENSION_DEPTH) {
+            return;
+        }
+
+        Path identity;
+
+        try {
+            identity = directory.toRealPath();
+        } catch (final IOException unresolved) {
+            identity = directory.toAbsolutePath().normalize();
+        }
+
+        if (!visited.add(identity)) {
+            return; // Already walked (a link or junction pointed back into the tree).
+        }
+
+        if (looksLikeDimensionStorage(directory)) {
+            out.add(directory);
+            // Do NOT return here: a nested dimension (Identifier path "a/b") can live below a directory "a"
+            // that itself looks like a dimension (R46C-01). Descend into non-storage children below.
+        }
+
+        try (final var children = Files.list(directory)) {
+            for (final Path child : children.filter(Files::isDirectory).toList()) {
+                if (DIMENSION_DATA_SUBDIRS.contains(String.valueOf(child.getFileName()))) {
+                    continue;
+                }
+
+                collectDimensionDirectories(child, out, depth + 1, visited);
+            }
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not list {} while looking for dimension data; skipping it", directory, unreadable);
+        }
+    }
+
+    /** Vanilla storage sub-folders inside a dimension directory - not nested dimensions themselves. */
+    private static final java.util.Set<String> DIMENSION_DATA_SUBDIRS = java.util.Set.of("region", "poi", "entities");
+
+    /** Whether this directory holds any of the things a dimension storage directory contains. */
+    private static boolean looksLikeDimensionStorage(final Path directory) {
+        if (Files.isDirectory(directory.resolve("region"))
+                || Files.isDirectory(directory.resolve("poi"))
+                || Files.isDirectory(directory.resolve("entities"))) {
+            return true;
+        }
+
+        if (Files.exists(directory.resolve("chunks.db"))
+                || Files.exists(directory.resolve("chunks.uncompressed.db"))) {
+            return true;
+        }
+
+        // A killed conversion between writing the marker and creating the database can leave only a marker
+        // behind. The server openRefusal refuses such a directory as IN_PROGRESS, so the pre-check must find it too (R46C-02).
+        return Files.exists(directory.resolve("chunks.db.converting"))
+                || Files.exists(directory.resolve("chunks.uncompressed.db.converting"));
+    }
+
+    /**
+     * Whether this world already stores (or stored) its data in Cesium, in either compression format.
+     * <p>
+     * Used by the dedicated-server CLI guard so a flag that can not work on a Cesium world is refused before the
+     * server starts instead of silently doing nothing.
+     */
+    public static boolean isCesiumWorld(final LevelStorageSource.LevelStorageAccess levelAccess) {
+        try {
+            for (final Path dimensionPath : allDimensionStoragePaths(levelAccess)) {
+                if (Files.exists(dimensionPath.resolve(dbFileName("chunks")))
+                        || Files.exists(dimensionPath.resolve(otherDbFileName("chunks")))) {
+                    return true;
+                }
+            }
+
+            final Path playerRoot = levelAccess.getLevelPath(LevelResource.PLAYER_DATA_DIR).getParent();
+
+            return Files.exists(playerRoot.resolve(dbFileName("players")))
+                    || Files.exists(playerRoot.resolve(otherDbFileName("players")));
+        } catch (final Throwable undecidable) {
+            LOGGER.warn("Could not decide whether the world already uses Cesium; assuming it does not", undecidable);
+
+            return false;
+        }
+    }
+
+    /**
+     * Whether this directory looks like a dimension that has never been converted: it still holds vanilla
+     * Anvil region files and it has no Cesium database in either compression format.
+     */
+    private static boolean isUnconvertedDimension(final Path dimensionPath) {
+        if (Files.exists(dimensionPath.resolve(dbFileName("chunks")))
+                || Files.exists(dimensionPath.resolve(otherDbFileName("chunks")))) {
+            return false;
+        }
+
+        return hasVanillaAnvilData(dimensionPath, "chunks");
+    }
+
+    /**
+     * The client-facing variant of {@link #normalOpenRefusal}: the same decision, phrased as a translatable
+     * component so the refusal screen follows the player's game language.
+     * <p>
+     * It shares {@link #openRefusal} with the server guard instead of re-implementing the checks. Duplicating them
+     * meant the client missed the "conversion was interrupted" and "database is empty" states, opened a world the
+     * server refuses, and turned a recoverable refusal into a crash report on the integrated-server thread.
+     */
+    private static @Nullable Component refusalComponent(final Path dbBasePath, final String dbName) {
+        final Refusal refusal = openRefusal(dbBasePath, dbName);
+
+        if (refusal == null) {
+            return null;
+        }
+
+        final Path dbFile = refusal.dbFile();
+
+        return switch (refusal.kind()) {
+            case IN_PROGRESS -> CesiumText.of("cesium.refusal.incomplete",
+                    "%s 的转换没有完成（仍存在 .converting 标记）。现在打开会看到空世界或缺少数据的存档。请通过 Cesium 维护界面重新执行“Anvil → Cesium”继续转换，或在确认不需要数据后删除该数据库与标记文件。若刚才并非主动取消、而是任务失败，且重新转换仍失败，则这个数据库文件可能已损坏：请先删除损坏的数据库文件（保留 Anvil 源文件）后再试。",
+                    dbFile.getFileName().toString());
+            case EMPTY_LEFTOVER -> CesiumText.of("cesium.refusal.empty_leftover",
+                    "%s 存在但没有任何已提交的记录，而原版 Anvil 数据仍在。这通常是上一次转换被中断留下的空库。请重新执行“Anvil → Cesium”继续转换（已有记录会保留），或先删除这个空数据库。",
+                    dbFile.getFileName().toString());
+            case MISMATCH -> CesiumText.of("cesium.refusal.mismatch",
+                    "发现 %s，但当前配置选择的是 %s。拒绝创建空世界：请在 cesium.json 中恢复 disable_compression 设置，或通过 Cesium 维护界面重新导入该世界（转换会按配置写入对应格式）。",
+                    refusal.otherFile().getFileName().toString(), dbFile.getFileName().toString());
+            case ANVIL_UNCONVERTED -> CesiumText.of("cesium.refusal.anvil_format",
+                    "位于 %s 的世界仍是原版 Anvil 格式（它的 Cesium 数据库还不存在）。现在打开会从空数据库开始，已有的数据将不可见。请先转换：世界列表 → 编辑 → Cesium 维护 → “Anvil → Cesium”；或在服务端启动参数加 --cesiumConvertTo cesium。",
+                    dbBasePath.toString());
+        };
+    }
+
+    /**
+     * Whether any part of the world is still unconverted vanilla Anvil data - exactly the situation
+     * {@link #normalOpenRefusal} refuses for, phrased as a question so callers can act on it (the dedicated
+     * server's {@code auto_convert} runs the conversion instead of refusing).
+     * <p>
+     * A compression-format mismatch is deliberately NOT conversion-needing: that state means the config was
+     * toggled or a wrong file is present, and "fixing" it automatically would mean re-importing or destroying
+     * one of the two databases. The open guard keeps refusing that with its own message.
+     *
+     * @param playerRoot     the world's player directory ({@code players/})
+     * @param dimensionPaths the storage directories of every dimension ({@code dimensions/<ns>/<path>/})
+     * @return {@code true} when at least one database is missing while its vanilla Anvil counterpart still holds data
+     */
+    public static boolean worldNeedsConversion(final @NotNull Path playerRoot, final @NotNull List<Path> dimensionPaths) {
+        if (needsFreshDatabase(playerRoot, "players")) {
+            return true;
+        }
+
+        for (final Path dimensionPath : dimensionPaths) {
+            if (needsFreshDatabase(dimensionPath, "chunks")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static boolean needsFreshDatabase(final Path dbBasePath, final String dbName) {
+        if (Files.exists(conversionMarker(dbBasePath.resolve(dbFileName(dbName))))) {
+            return true; // A previous conversion was interrupted; resume it instead of opening the partial world.
+        }
+
+        if (Files.exists(dbBasePath.resolve(dbFileName(dbName)))) {
+            // The legacy empty-leftover case has no marker either. Auto-convert may resume it; a partial database
+            // with at least one record is left alone unless a newer conversion has a marker.
+            return hasVanillaAnvilData(dbBasePath, dbName)
+                    && databaseHasNoCommittedRecord(dbBasePath.resolve(dbFileName(dbName)));
+        }
+
+        // The other compression format being present is a config mismatch, not an unconverted world: the open
+        // guard refuses it with its own message, and auto-converting here would silently create the configured
+        // format next to it instead of letting the user decide.
+        if (Files.exists(dbBasePath.resolve(otherDbFileName(dbName)))) {
+            return false;
+        }
+
+        return hasVanillaAnvilData(dbBasePath, dbName);
+    }
+
+    /**
+     * Whether vanilla data still exists next to a database that is about to be created fresh: chunk databases
+     * look for a non-empty Anvil {@code region} directory, the player database for vanilla {@code players/data}
+     * files. Used by the normal-open guard so an unconverted world is refused instead of silently starting empty.
+     */
+    private static boolean hasVanillaAnvilData(final Path dbBasePath, final String dbName) {
+        final Path markerDirectory;
+        final String extension;
+
+        if ("chunks".equals(dbName)) {
+            markerDirectory = dbBasePath.resolve("region");
+            extension = ".mca";
+        } else {
+            markerDirectory = dbBasePath.resolve("data");
+            extension = ".dat";
+        }
+
+        if (!Files.isDirectory(markerDirectory)) {
+            return false;
+        }
+
+        try (final var files = Files.list(markerDirectory)) {
+            return files.anyMatch(file -> file.getFileName().toString().endsWith(extension));
+        } catch (final IOException e) {
+            // When the directory cannot be read we cannot prove the world is unconverted; opening (and creating
+            // the database) stays allowed rather than breaking a world we do not understand.
+            LOGGER.warn("Could not inspect {} for vanilla data; continuing with a fresh database", markerDirectory, e);
+
+            return false;
+        }
+    }
+
+    private static Object openLock(final Path dbFile) {
+        return OPEN_LOCKS[Math.floorMod(dbFile.hashCode(), OPEN_LOCK_COUNT)];
+    }
+
+    /**
+     * Whether any live database belongs to the given world. Called by the maintenance guard while it holds its
+     * lock, so a task cannot start on top of an open world.
+     * <p>
+     * {@code worldRoot} is normalized before the comparison. {@code LevelResource.ROOT}'s id is the literal
+     * {@code "."}, so {@code getLevelPath(ROOT)} yields {@code "<world>/."}; {@code Path.startsWith} compares
+     * path elements, so that root would match no database path at all and this method would answer "nothing is
+     * open" forever - turning the whole guard into a no-op while a server writes to the same file.
+     */
+    public static boolean isAnyDatabaseOpenUnder(final Path worldRoot) {
+        if (worldRoot == null) {
+            return false;
+        }
+
+        final Path root = MaintenanceGuard.canonical(worldRoot);
+
+        for (final Map.Entry<Path, LMDBInstance> entry : OPEN_DATABASES.entrySet()) {
+            if (!entry.getValue().closed() && MaintenanceGuard.canonical(entry.getKey()).startsWith(root)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Waits for an in-progress teardown to finish, without holding any lock.
+     *
+     * @return {@code true} when the teardown completed, {@code false} when it will not finish (final commit
+     *         already failed, no progress for {@link #CLOSE_WAIT_MILLIS}, or {@code deadline} reached)
+     */
+    private static boolean waitForTeardown(final LMDBInstance existing, final Path dbFile, final long deadline) {
+        final long start = System.currentTimeMillis();
+        boolean warned = false;
+
+        // The soft deadline is not a give-up point. A close whose final commit is flushing a large world on a
+        // slow disk can easily outlast it, and declaring "did not shut down cleanly" then locks the world out
+        // until the game is restarted - for a teardown that was in fact still progressing. So: keep waiting as
+        // long as new commit attempts keep starting (the heartbeat advances at the START of each attempt, so a
+        // single long commit is covered too), and give up only after CLOSE_WAIT_MILLIS with no heartbeat at all,
+        // or when the absolute ceiling is reached.
+        long lastHeartbeat = existing.commitHeartbeat();
+        long lastProgress = System.currentTimeMillis();
+
+        while (!existing.teardownComplete()) {
+            final long now = System.currentTimeMillis();
+
+            if (existing.closeFlushFailed()) {
+                // The final commit already failed; waiting longer can not help.
+                return false;
+            }
+
+            // The absolute ceiling is checked UNCONDITIONALLY, before the progress branch. It used to sit in the
+            // `else if`, so a teardown that kept retrying commits (the MapFull growth loop can run 64 rounds of
+            // setMapSize, each of which can block for a long time on a big map) reported progress forever and the
+            // "3 minute ceiling" never fired.
+            if (now > deadline) {
+                LOGGER.warn("The teardown of {} is still running after {} ms; giving up on waiting for it",
+                        dbFile.getFileName(), now - start);
+
+                return false;
+            }
+
+            final long heartbeat = existing.commitHeartbeat();
+
+            if (heartbeat != lastHeartbeat) {
+                // A new commit attempt started - the teardown is alive, even if one commit takes a long time.
+                lastHeartbeat = heartbeat;
+                lastProgress = now;
+
+                if (!warned) {
+                    LOGGER.info("Still committing {} while closing the LMDB environment; waiting", dbFile.getFileName());
+                }
+            } else if (existing.nativeStepStartMillis() != 0L) {
+                // A native step (commit attempt body, map grow, lock wait, env.close) is currently executing.
+                // The commit heartbeat only advances BEFORE txn.commit(), so one slow commit on a big disk
+                // must not trip the 15 s soft-stall window; only the absolute deadline (180 s) bounds it.
+                lastProgress = now;
+            } else if (now - lastProgress > CLOSE_WAIT_MILLIS) {
+                // No progress for the whole window: this teardown is genuinely stuck.
+                LOGGER.warn("The final commit of {} made no progress for {} ms; giving up on waiting for it",
+                        dbFile.getFileName(), now - lastProgress);
+
+                return false;
+            }
+
+            if (!warned && (now - start) > 1000L) {
+                warned = true;
+                LOGGER.warn("Waiting for the final commit of {} before reopening it", dbFile.getFileName());
+            }
+
+            try {
+                Thread.sleep(10L);
+            } catch (final InterruptedException i) {
+                Thread.currentThread()
+                        .interrupt();
+
+                return existing.teardownComplete();
+            }
+        }
+
+        return true;
+    }
+
+    public static CesiumConfig config() {
+        if (cesiumConfig == null) {
+            throw new RuntimeException("Config is not yet available, did you do something silly?");
+        }
+
+        return cesiumConfig;
+    }
+
+    public static String dbFileName(final String baseName) {
+        return baseName + (config().isUncompressed() ? ".uncompressed.db" : ".db");
+    }
+
+    /**
+     * Marks a Cesium conversion target as "in progress". The file is removed only after that database has been
+     * copied and committed successfully; a conversion that dies (kill, power loss, cancel before the last unit)
+     * therefore leaves a marker behind and every later open refuses instead of starting on a partial world.
+     * <p>
+     * The marker sits next to the database file so a per-dimension failure only blocks that dimension, and the
+     * auto-convert path can resume the same conversion (FILL_MISSING) after the user fixes the problem.
+     */
+    public static void markConversionStarted(final @NotNull Path dbFile) {
+        final Path marker = conversionMarker(dbFile);
+
+        try {
+            // The dimension directory may not exist yet: a datapack dimension that has never been generated has
+            // no folder at all, and the conversion itself creates it only when the target database is opened.
+            // Writing the marker used to fail with NoSuchFileException there and abort the whole conversion, so
+            // create the directory first - the marker has to exist before anything is written.
+            final Path parent = marker.getParent();
+
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+
+            Files.writeString(marker, "conversion in progress\n");
+        } catch (final IOException failure) {
+            throw new RuntimeException("Could not create the conversion marker " + marker
+                    + "; refusing to convert without it (the open guard could not prove the result is complete)",
+                    failure);
+        }
+    }
+
+    /**
+     * Removes the marker created by {@link #markConversionStarted(Path)} after a successful conversion.
+     * <p>
+     * A cancelled conversion must NOT call this: it leaves the database partially filled, which is exactly the
+     * state the marker exists to flag. The caller therefore only reports success for phases that ran to
+     * completion; see {@code DatabaseConvert}.
+     */
+    public static void markConversionFinished(final @NotNull Path dbFile) {
+        try {
+            Files.deleteIfExists(conversionMarker(dbFile));
+        } catch (final IOException failure) {
+            // The database writes did finish, but the conversion as a whole is not complete while its protective
+            // marker remains. Reporting success here made the GUI/CLI claim that a still-refused world was ready.
+            throw new IllegalStateException("Could not remove the conversion marker for " + dbFile
+                    + " after the data was converted. The world remains protected and will not open until the "
+                    + "marker is removed; run the conversion again after fixing the filesystem problem.", failure);
+        }
+    }
+
+    private static Path conversionMarker(final Path dbFile) {
+        return dbFile.resolveSibling(dbFile.getFileName() + ".converting");
+    }
+
+    /**
+     * Whether {@code dbFile} contains no committed record. Used by the normal-open guard against older worlds
+     * that have no conversion marker yet: a killed first conversion can leave a valid but completely empty LMDB
+     * file behind, and "the file exists" alone used to make that world look converted.
+     * <p>
+     * Read-only and harmless on an in-use database, but this must not be the primary way to verify a
+     * conversion; use {@link #markConversionStarted(Path)} for that. This answers {@code false} (treat as having
+     * data / non-empty) on any inspection failure so a damaged-but-populated database can not be mistaken for
+     * empty and refused as an interrupted conversion.
+     */
+    private static boolean databaseHasNoCommittedRecord(final Path dbFile) {
+        Env<byte[]> env = null;
+
+        try {
+            env = Env.create(ByteArrayProxy.PROXY_BA)
+                    .setMaxDbs(1)
+                    .open(dbFile.toFile(), EnvFlags.MDB_NOLOCK, EnvFlags.MDB_NOSUBDIR, EnvFlags.MDB_RDONLY_ENV);
+
+            final var names = env.getDbiNames();
+
+            if (names.isEmpty()) {
+                return true;
+            }
+
+            for (final byte[] name : names) {
+                Txn<byte[]> txn = null;
+                Dbi<byte[]> dbi = null;
+
+                try {
+                    dbi = env.openDbi(name);
+                    txn = env.txnRead();
+
+                    if (dbi.stat(txn).entries > 0) {
+                        return false;
+                    }
+                } finally {
+                    if (txn != null) {
+                        txn.abort();
+                    }
+
+                    if (dbi != null) {
+                        dbi.close();
+                    }
+                }
+            }
+
+            return true;
+        } catch (final Throwable unreadable) {
+            LOGGER.debug("Could not inspect {} for committed data; assuming it is not empty", dbFile, unreadable);
+
+            return false;
+        } finally {
+            if (env != null) {
+                try {
+                    env.close();
+                } catch (final Throwable closeFailure) {
+                    LOGGER.debug("Could not close the read-only inspection of {}", dbFile, closeFailure);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether this world root already contains a Cesium chunk database, i.e. the world really was converted.
+     * <p>
+     * Used to decide that a missing or empty <em>player</em> database is not an interrupted conversion: the
+     * conversion clearly ran, it just had no player record to carry over. Without this, a single unreadable
+     * {@code .dat} (which a conversion skips) left the world permanently unopenable.
+     */
+    public static boolean worldHasCesiumData(final @Nullable Path worldRoot) {
+        if (worldRoot == null) {
+            return false;
+        }
+
+        final Path dimensions = worldRoot.resolve("dimensions");
+
+        if (!Files.isDirectory(dimensions)) {
+            return false;
+        }
+
+        try (final var files = Files.walk(dimensions, MAX_DIMENSION_DEPTH)) {
+            for (final Path file : files.filter(Files::isRegularFile).toList()) {
+                final String name = file.getFileName().toString();
+
+                if (name.equals(dbFileName("chunks")) || name.equals(otherDbFileName("chunks"))) {
+                    return true;
+                }
+            }
+        } catch (final IOException unreadable) {
+            LOGGER.debug("Could not look for dimension databases under {}", dimensions, unreadable);
+        }
+
+        return false;
+    }
+
+    /**
+     * Name of the same database in the other compression format. Used by the guards that must not silently
+     * shadow an existing database of the other format.
+     */
+    public static String otherDbFileName(final String baseName) {
+        return baseName + (config().isUncompressed() ? ".db" : ".uncompressed.db");
+    }
+
+    private static String formatMismatchMessage(final Path dbFile, final Path otherFile) {
+        return "Found " + otherFile.getFileName() + " but the current config selects "
+                + dbFile.getFileName() + ". Refusing to create an empty world: restore 'disable_compression' in "
+                + "cesium.json, or re-import the world from the Cesium Maintenance screen (a conversion writes "
+                + "the format selected in the config).";
+    }
+}

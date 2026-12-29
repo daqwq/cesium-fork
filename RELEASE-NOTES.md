@@ -1,0 +1,99 @@
+# Cesium 0.3.17+26.4（Minecraft 26.4 / 26.4.1 / Fabric，26.4 初版）发行说明
+
+> 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.x 持续移植 + 修复版**：上游最新代码停在 1.21.x，没有 26.x 分支。本分支 `mc/26.4` 基于已完成的 26.3 / 26.2 持续移植修复版（0.3.17+26.3、0.3.17+26.2，60+ 轮审计、修复与实测）继续适配到 Minecraft 26.4 / 26.4.1。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.4 兼容包」。
+>
+> **`0.3.17+26.4` 是 26.4 线初版构建，已保留**；目标版本 26.4.1 的最新版号构建 `0.3.17+26.4.1` 见交付目录 `26.4.1/`（源码逻辑与字节码一致，仅版号元数据更新）。两版 jar 均同时兼容 Minecraft 26.4 与 26.4.1，推荐使用 26.4.1 版号。
+
+## 这是什么
+
+Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下的 `.mca` 区域文件）世界存储，换成 **LMDB + zstd** 压缩数据库：
+
+- 每个维度一个库文件：`<世界>/dimensions/<命名空间>/<路径>/chunks.db`
+- 玩家数据一个库文件：`<世界>/players/players.db`
+- 不改变玩法：没有方块、物品、实体或网络内容，只替换存储层
+- 不强制需要 Fabric API（只装 Fabric Loader 即可，中英文界面都正常）
+
+## 系统要求
+
+| 项目 | 要求 |
+|---|---|
+| Minecraft | **26.4 或 26.4.1**（同一个 jar 同时兼容两版） |
+| Fabric Loader | **≥ 0.20.1** |
+| Java | **25** |
+| Fabric API | **不需要** |
+| 不兼容 | moonrise、c2me |
+
+客户端与专用服务器使用**同一个 jar**。安装 / 转换 / 切换配置前请先备份世界。
+
+## 下载
+
+| 文件 | 用途 | SHA-256 |
+|---|---|---|
+| `cesium-fabric-0.3.17+26.4.jar` | 安装到客户端或服务器 `mods/`（26.4 与 26.4.1 通用） | `7c19ebf82e64b6d92c5cc1b3ca286a03eddb9b4a68029cd85f44b13aa77d7b3b` |
+| `cesium-fabric-0.3.17+26.4-sources.jar` | 源码包，仅供查看代码 / 调试 | `28f4feab6d48225a57cf8f6023a45d4770d52ba127939a1d1da4c8d6610be85d` |
+| `cesium-fabric-0.3.17+26.4-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+
+校验方式：
+```
+sha256sum -c SHA256SUMS.txt
+```
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.4.jar SHA256` 对照上表。
+
+## 安装
+
+1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
+2. 把 `cesium-fabric-0.3.17+26.4.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
+4. **把已有世界转成 Cesium**：
+   - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
+   - 专用服务器：默认 `auto_convert=true` 会在启动时自动转换（日志会显示转换进度和 `World conversion finished successfully`）。
+5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+
+## 26.4 / 26.4.1 适配内容（本版）
+
+- **适配 Minecraft 26.4 / 26.4.1**：同一个 jar 同时兼容 26.4 与 26.4.1（两版目标类字节码签名一致，编译基于 26.4.1，依赖范围 `>=26.4 <26.5`）。
+- 修复 26.4 相对 26.3 的接口变化：
+  - F3 调试屏改为 `DebugScreenEntry` / `DebugGroup` 新体系（旧 `extractLines` 移除）：改为注入 `extractRenderState` 并前置到 `leftPriority`，Cesium 统计仍在左列顶部；
+  - `ServerLevel` 构造器参数变化（去掉末尾 `long`/`boolean`）；
+  - `PlayerList.removeAll()` 改名 `removeAllForShutdown()`；
+  - `Main.forceUpgrade` 第 5 参数由 `RegistryAccess` 改为 `HolderLookup.Provider`；
+  - `Screen.extractRenderState` 改为单参 `(GuiGraphicsExtractor)`、`AbstractWidget.visible` 改为 protected（改用 `setVisible()`）；
+  - 构建工具链：Fabric Loom 1.20.2（旧 1.20.0-alpha.31 无法解析 26.4 依赖的 `*-mojang` 版本号）。
+- **功能与修复/优化内容与 0.3.17+26.3 / 26.2 完全一致**：交付根目录统一的使用说明 `USAGE.md` 与全部修复内容原样继承。
+- **实测**：Mixin 静态核对 146 项 0 失败、7 个探针 198 断言 0 失败、26.4.1 官方服务端 9 场景 32/32、26.4 官方服务端实机兼容、26.4.1 真客户端 GUI 验证通过。
+
+## 继承自 26.3 / 26.2 线的最新亮点（0.3.17）
+
+- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+- 转换性能：`AnvilData` 按区域文件缓存「存在性 + 大小」探测（100k 区块 Anvil → Cesium 回导从约 25 s 降到约 8.5 s）。
+- 专用服务器拒开改为启动前预检、清楚的一行原因 + 处理办法、退出码 1；压缩失败不把出错单元算作完成。
+- 转换 flush 节奏从每 16 条改为每 16,384 条落盘一次（修复百万区块转换在 HDD 上耗时数小时的问题）。
+- 客户端进世界预检检查仍在运行的维护任务；压缩数据库改用独占实例 + 路径别名归一；F3 统计移到左列顶部；纯 Fabric Loader 下中英文界面正常。
+
+## 数据与行为承诺
+
+- Anvil → Cesium 转换是「只补不覆盖」，不会覆盖 Cesium 里已有的记录。
+- Cesium → Anvil 是镜像导出，但被跳过、原样保留的坏记录不会被删（`*.db.skipped` 清单）。
+- 转换取消 / 失败会留下 `.converting` 标记，世界不会以半成品启动；重跑可续上。
+- 损坏记录的原始字节会被隔离到 `<库>.corrupt/`，不会直接丢弃。
+
+## 验证
+
+本发行版在最终 jar 上跑过：
+- Mixin 静态字节码核对：20 个 Mixin 共 **146 项检查 0 失败**（26.4.1 与 26.4 两份字节码均通过）。
+- 7 个无头回归探针：**198 项断言 0 失败**。
+- 专用服务器端到端 9 场景：**32/32 通过**（26.4.1 官方服务端）；26.4 官方服务端实机兼容（auto_convert 转换后启动完成，`dbverify` PASS）。
+- 26.4.1 真客户端 GUI：标题页、世界列表（26.4.1）、进入 26.4 Cesium 世界、F3 新调试屏 Cesium 统计、编辑世界「Cesium 维护」、GUI 维护任务转换、拒开页、26.3 世界升级打开、`players.db` 保存、`dbverify` PASS。
+
+## 已知限制
+
+- 明文模式（`disable_compression=true`）转换后首次保存量大，原版 60 秒 watchdog 可能杀掉服务器；需要把 `server.properties` 的 `max-tick-time` 设为 `-1`（或调大）。
+- 数据库不使用跨进程文件锁（`MDB_NOLOCK`，上游设定），不要让两个进程同时打开同一个世界（正常会被 `session.lock` 挡住）。
+- 维护界面的「压缩数据库」按钮只在开发环境显示（正式安装包不显示）。
+- `--recreateRegionFiles` 在 Cesium 世界不支持（会被拒绝并警告）。
+- 回到原版需要先做一次「Cesium → Anvil」导出，然后删除 Cesium 库文件并移除模组（详见交付根目录 `USAGE.md`）。
+
+## 许可与来源
+
+- 许可证：LGPL-3.0（jar 内附 `LICENSE_cesium-fabric`）
+- 上游：https://github.com/CesiumMC/cesium-fabric

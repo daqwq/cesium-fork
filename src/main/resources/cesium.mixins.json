@@ -1,0 +1,33 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "de.yamayaki.cesium.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "convert_server.MixinMain",
+    "core.MixinMinecraftServer",
+    "core.chunks.MixinChunkMap",
+    "core.chunks.MixinEntityStorage",
+    "core.chunks.MixinSectionStorage",
+    "core.chunks.MixinServerLevel",
+    "core.players.MixinMinecraftServer",
+    "core.players.MixinPlayerAdvancements",
+    "core.players.MixinPlayerDataStorage",
+    "core.players.MixinPlayerList",
+    "core.players.MixinServerStatsCounter",
+    "core.storage.MixinIOWorker",
+    "core.storage.MixinSimpleRegionStorage",
+    "core.storage.RegionFileStorageMixin",
+    "core.upgrader.MixinRegionStorageUpgrader",
+    "core.upgrader.MixinWorldUpgrader",
+    "core.upgrader.MixinWorldUpgraderWork"
+  ],
+  "client": [
+    "client.gui.MixinWorldOpenFlows",
+    "gui.MixinDebugScreenOverlay",
+    "gui.MixinEditWorldScreen"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

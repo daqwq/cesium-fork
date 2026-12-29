@@ -51,7 +51,7 @@ cd cesium-fork
 
 ## 仓库结构
 
-- `main`：总说明、[USAGE.md](USAGE.md)、[MOD-DESCRIPTION.md](MOD-DESCRIPTION.md)（发布用模组介绍与使用方法）、`LICENSE`、统一 [CHANGELOG.md](CHANGELOG.md)、`docs/`（移植与验证记录）。
+- `main`：总说明、[USAGE.md](USAGE.md)、`LICENSE`、统一 [CHANGELOG.md](CHANGELOG.md)、`docs/`（移植与验证记录）。
 - `mc/26.4`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.3`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。

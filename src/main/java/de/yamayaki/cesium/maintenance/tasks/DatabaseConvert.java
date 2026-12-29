@@ -1,0 +1,592 @@
+package de.yamayaki.cesium.maintenance.tasks;
+
+import de.yamayaki.cesium.CesiumMod;
+import de.yamayaki.cesium.MCHelper;
+import de.yamayaki.cesium.maintenance.AbstractTask;
+import de.yamayaki.cesium.maintenance.WorldInfo;
+import de.yamayaki.cesium.maintenance.storage.IWorldStorage;
+import de.yamayaki.cesium.maintenance.storage.IWorldStorage.IDimensionStorage;
+import de.yamayaki.cesium.maintenance.storage.IWorldStorage.IPlayerStorage;
+import de.yamayaki.cesium.maintenance.storage.impl.AnvilWorldStorage;
+import de.yamayaki.cesium.maintenance.storage.impl.CesiumWorldStorage;
+import net.minecraft.world.level.ChunkPos;
+import org.jetbrains.annotations.NotNull;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+public class DatabaseConvert extends AbstractTask {
+    /**
+     * How many records are staged between {@code target.flush()} calls during a copy.
+     * <p>
+     * The batch used to be one flush per {@code taskCount} (CPU count) records, so a 1M-chunk world did
+     * ~62,500 durable commits: an LMDB commit (fsync) per batch, or - when the target is Anvil - a
+     * {@code RegionFileStorage.flush()} that calls {@code FileChannel.force(true)} on every cached region
+     * file. On a spinning disk (fsync measured ~30 ms) that is ~4 ms/record for EITHER direction: 20,000
+     * records took ~90 s, extrapolating to hours for a real 1M-chunk world (R50). Flushing every 16,384
+     * records keeps the staged set small (tens of MB, freed by each commit) while cutting the number of
+     * durable commits by ~1,000x. A kill loses at most the current batch, which FILL_MISSING / MIRROR
+     * re-copies on the next run (the .converting marker still protects the target).
+     */
+    private static final int FLUSH_BATCH_RECORDS = 16_384;
+
+    private final Task task;
+
+    public DatabaseConvert(final Task task, final WorldInfo worldInfo) {
+        super("Convert", worldInfo);
+        this.task = task;
+
+        if (task == Task.TO_CESIUM) {
+            LOGGER.info("Anvil -> Cesium keeps records that already exist in the Cesium database; delete the Cesium "
+                    + "database file first if the world should be re-imported from Anvil.");
+        }
+
+        this.start();
+    }
+
+    @Override
+    protected void runOnPlayerData(final Path storagePath) {
+        // The H1 guard runs first: it must see the whole world (every dimension plus the player
+        // database) before a single record is copied or deleted.
+        this.guardAgainstEmptyCesiumSource(this.dimensionPaths(), storagePath);
+
+        final long skippedBefore = IWorldStorage.SKIPPED_SOURCE_RECORDS.get();
+        final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("players"));
+        final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
+        final boolean markerExistedBefore = Files.exists(markerFile);
+
+        if (this.task == Task.TO_CESIUM) {
+            // Created before opening the target database, so a kill before the first commit can not look like a
+            // finished conversion on the next boot. markConversionFinished runs only after this phase closed.
+            CesiumMod.markConversionStarted(dbFile);
+        }
+
+        IWorldStorage.clearSkippedByKind();
+        this.prepareMirrorProtection(dbFile);
+        boolean completed = false;
+
+        try (
+                final IPlayerStorage _old = this.pStorage(storagePath, true);
+                final IPlayerStorage _new = this.pStorage(storagePath, false)
+        ) {
+            copyAllElements(_old, _new);
+            completed = !this.cancelled() && !this.failed();
+        } catch (final Throwable t) {
+            throw new RuntimeException("Could not copy all player data.", t);
+        } finally {
+            this.persistSkippedManifest(dbFile, completed);
+            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, completed, dbFile);
+            IWorldStorage.clearMirrorProtected();
+            IWorldStorage.clearSkippedByKind();
+            this.reportSkippedRecords(skippedBefore, "player");
+        }
+
+        if (this.task == Task.TO_CESIUM) {
+            this.finishConversion(dbFile);
+        }
+    }
+
+    /**
+     * Reports a Cesium conversion phase as complete only when it really ran to the end.
+     * <p>
+     * A cancel stops {@code copyAllElements} by leaving its dispatch loop, without throwing. Removing the marker
+     * there made a half-copied database look like a finished conversion - the exact failure the marker exists to
+     * prevent. The marker therefore stays until a phase completes without a cancel or a failure.
+     */
+    private void finishConversion(final Path dbFile) {
+        if (this.task != Task.TO_CESIUM) {
+            return;
+        }
+
+        if (this.cancelled() || this.failed() || !this.running.get()) {
+            return;
+        }
+
+        CesiumMod.markConversionFinished(dbFile);
+    }
+
+    private List<Path> dimensionPaths() {
+        final List<Path> paths = new ArrayList<>(this.world().levels().length);
+
+        for (final WorldInfo.DimensionInfo dimension : this.world().levels()) {
+            paths.add(dimension.path());
+        }
+
+        return paths;
+    }
+
+    @Override
+    protected void runOnDimension(final Path storagePath) {
+        final long skippedBefore = IWorldStorage.SKIPPED_SOURCE_RECORDS.get();
+        final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("chunks"));
+        final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
+        // Snapshot BEFORE markConversionStarted writes a fresh marker, otherwise a marker we just created
+        // looks pre-existing and would never be cleaned up if target opening fails.
+        final boolean markerExistedBefore = Files.exists(markerFile);
+
+        if (this.task == Task.TO_CESIUM) {
+            CesiumMod.markConversionStarted(dbFile);
+        }
+
+        IWorldStorage.clearSkippedByKind();
+        this.prepareMirrorProtection(dbFile);
+        boolean completed = false;
+
+        try (
+                final IDimensionStorage _old = this.cStorage(storagePath, true);
+                final IDimensionStorage _new = this.cStorage(storagePath, false)
+        ) {
+            copyAllElements(_old, _new);
+            completed = !this.cancelled() && !this.failed();
+        } catch (final Throwable t) {
+            throw new RuntimeException("Could not copy all level data.", t);
+        } finally {
+            this.persistSkippedManifest(dbFile, completed);
+            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, completed, dbFile);
+            IWorldStorage.clearMirrorProtected();
+            IWorldStorage.clearSkippedByKind();
+            this.reportSkippedRecords(skippedBefore, "level");
+        }
+
+        if (this.task == Task.TO_CESIUM) {
+            // finishConversion leaves the marker in place after a cancel: the database holds only part of the
+            // records and must be resumed, not treated as converted.
+            this.finishConversion(dbFile);
+        }
+    }
+
+    /**
+     * H1 guard: refuses a Cesium -&gt; Anvil conversion whose whole Cesium world is empty while
+     * the Anvil side still holds data.
+     * <p>
+     * That state is reachable when an Anvil -&gt; Cesium conversion is killed after its target
+     * database was opened but before the first commit: LMDB leaves a valid but EMPTY database
+     * behind. A later Cesium -&gt; Anvil run would take that empty file for a legitimate source -
+     * MIRROR enumerates zero source keys and deletes every target record, wiping the Anvil side,
+     * which is the only other copy of the data.
+     * <p>
+     * The check is per WORLD, not per dimension or per player: a world may legitimately have an
+     * empty dimension (or an empty player set) next to a populated one. Only when EVERY
+     * dimension and the player database are empty at the same time is the source a leftover of a
+     * killed conversion rather than a world that simply has no data here.
+     */
+    private void guardAgainstEmptyCesiumSource(final List<Path> dimensionPaths, final Path playerRoot) {
+        if (this.task != Task.TO_ANVIL) {
+            return;
+        }
+
+        long sourceRecords = 0;
+        long targetRecords = 0;
+
+        // Every counting failure below REFUSES the conversion instead of returning quietly.
+        //
+        // This guard protects a DELETING operation: TO_ANVIL is MIRROR, so a record the source does not have is
+        // removed from the Anvil side. "Could not count" is therefore not a reason to continue - it is exactly
+        // the state in which the guard can not prove that deleting is safe. Returning quietly used to let a
+        // missing dimension database (openWorldDBForConversionSource throws for it) skip the guard entirely and
+        // still run the player phase, which deleted the Anvil-side .dat/stats/advancements before the dimension
+        // phase failed. Failing closed costs a conversion run; failing open costs the only other copy of the data.
+        try (final IPlayerStorage players = this.pStorage(playerRoot, true)) {
+            sourceRecords += players.getAllKeys().size();
+        } catch (final Exception e) {
+            throw this.guardCountingFailed("the Cesium player database", e);
+        }
+
+        for (final Path dimensionPath : dimensionPaths) {
+            try (final IDimensionStorage dimension = this.cStorage(dimensionPath, true)) {
+                sourceRecords += dimension.getAllKeys().size();
+            } catch (final Exception e) {
+                throw this.guardCountingFailed("the Cesium database of " + dimensionPath, e);
+            }
+        }
+
+        if (sourceRecords != 0) {
+            return;
+        }
+
+        // The source is empty. Refuse only if the Anvil side would actually lose something.
+        try (final IPlayerStorage players = this.pStorage(playerRoot, false)) {
+            targetRecords += players.getAllKeys().size();
+        } catch (final Exception e) {
+            throw this.guardCountingFailed("the Anvil player data", e);
+        }
+
+        for (final Path dimensionPath : dimensionPaths) {
+            // The target side is only COUNTED here - it must not be written to or cleaned up
+            // before the copy phase runs. Opening it with cleanup enabled would delete the
+            // empty region files the copy is about to fill.
+            try (final IDimensionStorage dimension = this.cStorage(dimensionPath, false, false)) {
+                targetRecords += dimension.getAllKeys().size();
+            } catch (final Exception e) {
+                throw this.guardCountingFailed("the Anvil data of " + dimensionPath, e);
+            }
+        }
+
+        if (targetRecords == 0) {
+            return;
+        }
+
+        throw new IllegalStateException(
+                "The Cesium source database of this world is empty while the Anvil side still holds "
+                        + targetRecords + " record(s). Refusing to delete them: the Cesium database was probably "
+                        + "left empty by a killed conversion. Delete the empty Cesium database first, or "
+                        + "restore it from a backup.");
+    }
+
+    /**
+     * Refuses a MIRROR conversion whose safety could not be verified. See {@link #guardAgainstEmptyCesiumSource}:
+     * the direction deletes records, so an unreadable record count must abort rather than fall through to the
+     * copy phase.
+     */
+    private IllegalStateException guardCountingFailed(final String what, final Exception cause) {
+        return new IllegalStateException("Could not count the records of " + what + " while checking whether this "
+                + "Cesium -> Anvil conversion is safe to run. Refusing to continue: this direction deletes Anvil "
+                + "records that the Cesium source does not have, and the check could not be completed. Fix the "
+                + "reported problem (a missing or unreadable database) and run the conversion again.", cause);
+    }
+
+    /**
+     * Reports how many unreadable source records this phase skipped (Anvil -> Cesium only; the mirror
+     * direction never skips). The source files stay untouched, so the numbers are recoverable later and the
+     * affected records simply start fresh - the same thing vanilla does when it can not read them.
+     * <p>
+     * The count is accumulated on the task as well, so the GUI status line and the CLI summary can report it.
+     * Logging it alone meant a conversion that left records behind still presented itself as a clean success.
+     */
+    private void reportSkippedRecords(final long before, final String kind) {
+        final long skipped = IWorldStorage.SKIPPED_SOURCE_RECORDS.get() - before;
+
+        if (skipped <= 0) {
+            return;
+        }
+
+        this.skippedRecords.addAndGet((int) Math.min(skipped, Integer.MAX_VALUE));
+
+        LOGGER.warn("Skipped {} unreadable {} record(s); their source data was left untouched and the "
+                + "affected records start fresh in the converted world", skipped, kind);
+
+        // Deliberately does NOT touch `status`. This runs in the per-phase `finally`, so writing the status here
+        // replaced the "Cancelling task ..." text a cancel had just written, and it also claimed "finished" while
+        // the remaining dimensions were still copying. The accumulated count is exposed through
+        // AbstractTask.skippedRecords() instead, and the screen/CLI present it once the task really ended.
+    }
+
+    // ---- Skipped-record manifest (R46-01) --------------------------------------------------------------
+    //
+    // Anvil -> Cesium skips an unreadable source record and leaves its Anvil file untouched. The Cesium
+    // database then has no record for that key, so a later Cesium -> Anvil MIRROR - whose rule is "a record
+    // the source does not have is removed from the target" - used to delete the very file the conversion
+    // promised to keep. The skipped keys are therefore persisted next to the database file as a small text
+    // manifest (`<db>.skipped`), one `<kind>\t<key>` per line, and the MIRROR copy keeps the Anvil-side
+    // record for those keys instead of deleting it. The manifest is replaced after every completed
+    // Anvil -> Cesium run with that run's skipped set (fewer entries, or no file at all, once the user
+    // repairs the files).
+
+    /**
+     * Removes a .converting marker that THIS run created when target opening failed before the target database
+     * file was ever created (for example the M1 format-mismatch guard refusing). A marker that existed before this
+     * run, or any marker next to an already-created target database (partial copy), is always kept (R46-11).
+     */
+    private void removeOrphanMarkerIfUnwritten(final Path markerFile, final boolean markerExistedBefore, final boolean completed, final Path dbFile) {
+        if (this.task != Task.TO_CESIUM || completed || markerExistedBefore || Files.exists(dbFile)) {
+            return;
+        }
+
+        try {
+            if (Files.deleteIfExists(markerFile)) {
+                LOGGER.warn("Removed the orphaned conversion marker {} because the target database was never created", markerFile);
+            }
+        } catch (final IOException e) {
+            LOGGER.warn("Could not remove the orphaned conversion marker {}", markerFile, e);
+        }
+    }
+
+    private static Path skippedManifest(final Path dbFile) {
+        return dbFile.resolveSibling(dbFile.getFileName().toString() + ".skipped");
+    }
+
+    private void prepareMirrorProtection(final Path dbFile) {
+        if (this.task != Task.TO_ANVIL) {
+            IWorldStorage.setMirrorProtected(Map.of());
+            return;
+        }
+
+        final Path manifest = skippedManifest(dbFile);
+        final Map<String, Set<Object>> protectedKeys = readSkippedManifest(manifest);
+
+        if (!protectedKeys.isEmpty()) {
+            LOGGER.info("Keeping Anvil records listed in the skipped-record manifest {}: {} key(s)",
+                    manifest, protectedKeys.values().stream().mapToInt(Set::size).sum());
+        }
+
+        IWorldStorage.setMirrorProtected(protectedKeys);
+    }
+
+    private void persistSkippedManifest(final Path dbFile, final boolean completed) {
+        final Map<String, Set<Object>> newlySkipped = IWorldStorage.drainSkippedByKind();
+
+        if (this.task != Task.TO_CESIUM) {
+            return;
+        }
+
+        final Path manifest = skippedManifest(dbFile);
+
+        try {
+            final Map<String, Set<Object>> merged = new LinkedHashMap<>();
+
+            if (!completed) {
+                // A cancelled or failed run saw only part of the world: keep the entries from earlier runs too.
+                merged.putAll(readSkippedManifest(manifest));
+            }
+
+            for (final Map.Entry<String, Set<Object>> entry : newlySkipped.entrySet()) {
+                merged.computeIfAbsent(entry.getKey(), k -> new LinkedHashSet<>()).addAll(entry.getValue());
+            }
+
+            writeSkippedManifest(manifest, merged);
+        } catch (final Exception e) {
+            LOGGER.warn("Could not update the skipped-record manifest {}; a later Cesium -> Anvil export may "
+                    + "delete unreadable Anvil records that this conversion skipped", manifest, e);
+        }
+    }
+
+    private static Map<String, Set<Object>> readSkippedManifest(final Path manifest) {
+        final Map<String, Set<Object>> out = new LinkedHashMap<>();
+
+        if (!Files.isRegularFile(manifest)) {
+            return out;
+        }
+
+        try {
+            for (final String raw : Files.readAllLines(manifest, StandardCharsets.UTF_8)) {
+                final String line = raw.trim();
+
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+
+                final int tab = line.indexOf('\t');
+
+                if (tab < 0) {
+                    continue;
+                }
+
+                final String kind = line.substring(0, tab);
+                final String encoded = line.substring(tab + 1);
+                final Object key;
+
+                try {
+                    if (isDimensionKind(kind)) {
+                        final int comma = encoded.indexOf(',');
+
+                        if (comma < 0) {
+                            throw new IllegalArgumentException("missing comma");
+                        }
+
+                        key = new ChunkPos(Integer.parseInt(encoded.substring(0, comma)),
+                                Integer.parseInt(encoded.substring(comma + 1)));
+                    } else if (isPlayerKind(kind)) {
+                        key = UUID.fromString(encoded);
+                    } else {
+                        continue;
+                    }
+                } catch (final RuntimeException malformed) {
+                    LOGGER.warn("Ignoring malformed entry in skipped-record manifest {}: {}", manifest, line);
+                    continue;
+                }
+
+                out.computeIfAbsent(kind, k -> new LinkedHashSet<>()).add(key);
+            }
+        } catch (final Exception e) {
+            LOGGER.warn("Could not read the skipped-record manifest {}; the Anvil records it listed may be "
+                    + "removed by this export", manifest, e);
+            return new LinkedHashMap<>();
+        }
+
+        return out;
+    }
+
+    private static void writeSkippedManifest(final Path manifest, final Map<String, Set<Object>> entries) throws IOException {
+        if (entries.isEmpty()) {
+            Files.deleteIfExists(manifest);
+            return;
+        }
+
+        final List<String> lines = new ArrayList<>();
+
+        for (final Map.Entry<String, Set<Object>> entry : entries.entrySet()) {
+            for (final Object key : entry.getValue()) {
+                final String encoded = key instanceof ChunkPos pos ? pos.x() + "," + pos.z() : key.toString();
+                lines.add(entry.getKey() + "\t" + encoded);
+            }
+        }
+
+        Collections.sort(lines);
+        Files.write(manifest, lines, StandardCharsets.UTF_8);
+    }
+
+    private static boolean isDimensionKind(final String kind) {
+        return IWorldStorage.KIND_CHUNK.equals(kind) || IWorldStorage.KIND_ENTITY.equals(kind) || IWorldStorage.KIND_POI.equals(kind);
+    }
+
+    private static boolean isPlayerKind(final String kind) {
+        return IWorldStorage.KIND_PLAYER.equals(kind) || IWorldStorage.KIND_ADVANCEMENTS.equals(kind) || IWorldStorage.KIND_STATISTICS.equals(kind);
+    }
+    private <Type> void copyAllElements(final IWorldStorage<Type> source, final IWorldStorage<Type> target) {
+        final Iterator<Type> iterator;
+
+        {
+            final List<Type> elements;
+
+            if (this.copyMode() == IWorldStorage.CopyMode.MIRROR) {
+                // MIRROR promises that a record the source does not have is removed from the target. Enumerating
+                // only the source can never produce such a key: a chunk/player that exists solely in the Anvil
+                // target was never visited, so it survived the export and a later Anvil -> Cesium run imported
+                // it again (deleted chunks and players "came back"). Walk both sides; copyTo() turns the missing
+                // source value into a delete on the target.
+                final Set<Type> keys = new LinkedHashSet<>(source.getAllKeys());
+                keys.addAll(target.getAllKeys());
+                elements = new ArrayList<>(keys);
+            } else {
+                // FILL_MISSING only ever adds, so keys that exist only on the target are irrelevant.
+                elements = source.getAllKeys();
+            }
+
+            iterator = elements.iterator();
+
+            // Reset the completed counter *before* the total. The other order lets the render thread observe
+            // "old completed / new total" for one frame (e.g. 8100 / 1764), which draws the progress bar past
+            // the right edge of the screen at every stage change.
+            this.currentElement.set(0);
+            this.totalElements.set(elements.size());
+        }
+
+        final int taskCount = Runtime.getRuntime().availableProcessors();
+        final List<CompletableFuture<Void>> copyTasks = new ArrayList<>(taskCount);
+
+        try {
+            int dispatched = 0;
+
+            while (this.shouldContinue() && iterator.hasNext()) {
+                copyTasks.add(this.copyBetween(iterator.next(), source, target));
+
+                if ((++dispatched % taskCount) == 0) {
+                    CompletableFuture.allOf(copyTasks.toArray(CompletableFuture[]::new)).join();
+                    copyTasks.clear();
+
+                    // R50: flush once per FLUSH_BATCH_RECORDS, not once per taskCount records. Flushing
+                    // after every ~16 records turned a 1M-chunk conversion into ~62,500 durable commits:
+                    // each one is an LMDB commit (fsync) or an Anvil RegionFileStorage.flush() that forces
+                    // every cached region file. Measured at ~4 ms/record on a spinning disk (20,000 records
+                    // = ~90 s for each direction), extrapolating to hours for a real world. Staged records
+                    // stay in memory between flushes (bounded by the batch) and are committed by the final
+                    // flush in the storage close() as well, so a kill loses at most one batch - which the
+                    // next FILL_MISSING / MIRROR run re-copies.
+                    if (dispatched % FLUSH_BATCH_RECORDS == 0) {
+                        target.flush();
+                    }
+                }
+            }
+
+            CompletableFuture.allOf(copyTasks.toArray(CompletableFuture[]::new)).join();
+        } finally {
+            // When a copy failed (or the task was cancelled) the exception above propagates while up to
+            // taskCount-1 copies of the last batch are still running. The caller closes both storages in its
+            // try-with-resources, so they have to be waited out first - otherwise the stragglers write into
+            // closed databases. The drain is silent: the primary failure is already recorded on the task and
+            // straggler errors would only mask it.
+            try {
+                CompletableFuture.allOf(copyTasks.toArray(CompletableFuture[]::new)).join();
+            } catch (final Throwable t) {
+                LOGGER.debug("Suppressed failure while draining in-flight copy tasks", t);
+            }
+        }
+    }
+
+    private <Type> CompletableFuture<Void> copyBetween(final Type key, final IWorldStorage<Type> source, final IWorldStorage<Type> target) {
+        return CompletableFuture.runAsync(() -> {
+            LOGGER.debug("Copying {} from {} to {}", key, source, target);
+            source.copyTo(key, target, this.copyMode());
+        }, MCHelper.executorPool())
+                // The progress bar counts completed copies, not dispatches; the counter is also what the
+                // percentage display is built on. A failure is rethrown by `whenComplete`, so the batch join
+                // still sees it.
+                .whenComplete((value, throwable) -> this.currentElement.incrementAndGet());
+        // NOTE: no `exceptionally` here on purpose. Swallowing the failure made a broken copy invisible: the progress
+        // counter still reached 100%, the GUI reported success and the CLI kept going, even though data was missing.
+        // Letting it propagate aborts the task and surfaces the error instead.
+    }
+
+    /**
+     * The rule for this conversion direction. See {@link IWorldStorage.CopyMode}: the Cesium database is the
+     * live store, the Anvil files are a frozen snapshot, so only Cesium -> Anvil may remove records.
+     */
+    private IWorldStorage.CopyMode copyMode() {
+        return this.task == Task.TO_ANVIL ? IWorldStorage.CopyMode.MIRROR : IWorldStorage.CopyMode.FILL_MISSING;
+    }
+
+    /**
+     * @param cleanupEmptyRegions whether closing this storage may delete the Anvil region files
+     *                             that provably hold no chunk. Only the WRITTEN side may do that;
+     *                             the read-only source must be left exactly as it was found.
+     */
+    private @NotNull IWorldStorage.IDimensionStorage cStorage(final Path path, final boolean old, final boolean cleanupEmptyRegions) {
+        if (!old) {
+            return this.task == Task.TO_ANVIL
+                    ? new AnvilWorldStorage.DimensionStorage(path, cleanupEmptyRegions)
+                    : new CesiumWorldStorage.DimensionStorage(path, false);
+        }
+
+        // `old` is the source of this conversion. Cesium is the source for TO_ANVIL, and it must not be opened
+        // in "create it if missing" mode: that turned a format mismatch into an empty source database and a
+        // conversion that reported success without exporting a single record.
+        //
+        // The Anvil source is also opened read-only in spirit: M3 - its empty region files must not be
+        // deleted as a side effect of being read, so the cleanup is skipped for the source side.
+        return this.task == Task.TO_ANVIL
+                ? new CesiumWorldStorage.DimensionStorage(path, true)
+                : new AnvilWorldStorage.DimensionStorage(path, false);
+    }
+
+    private @NotNull IWorldStorage.IDimensionStorage cStorage(final Path path, final boolean old) {
+        if (!old) {
+            return this.task == Task.TO_ANVIL
+                    ? new AnvilWorldStorage.DimensionStorage(path)
+                    : new CesiumWorldStorage.DimensionStorage(path, false);
+        }
+
+        // `old` is the source of this conversion. Cesium is the source for TO_ANVIL, and it must not be opened
+        // in "create it if missing" mode: that turned a format mismatch into an empty source database and a
+        // conversion that reported success without exporting a single record.
+        //
+        // The Anvil source is also opened read-only in spirit: M3 - its empty region files must not be
+        // deleted as a side effect of being read, so the cleanup is skipped for the source side.
+        return this.task == Task.TO_ANVIL
+                ? new CesiumWorldStorage.DimensionStorage(path, true)
+                : new AnvilWorldStorage.DimensionStorage(path, false);
+    }
+
+    private @NotNull IPlayerStorage pStorage(final Path path, final boolean old) {
+        if (!old) {
+            return this.task == Task.TO_ANVIL
+                    ? new AnvilWorldStorage.PlayerStorage(path)
+                    : new CesiumWorldStorage.PlayerStorage(path, false);
+        }
+
+        return this.task == Task.TO_ANVIL
+                ? new CesiumWorldStorage.PlayerStorage(path, true)
+                : new AnvilWorldStorage.PlayerStorage(path);
+    }
+}

@@ -162,6 +162,12 @@ public class KVDatabase<K, V> {
      * commit is in flight: it has left {@code pending} but the committed row still holds the previous value.
      */
     public StagedValue<V> getStagedValue(final K key) {
+        if (this.storage.closed()) {
+            // After close() the committed read already answers null; do not keep serving uncommitted pending
+            // values (for example restored by a failed final commit's rollback) from a dismantled environment.
+            return new StagedValue<>(false, null);
+        }
+
         final byte[] compressed;
 
         synchronized (this.pending) {
@@ -194,6 +200,10 @@ public class KVDatabase<K, V> {
     public <T> boolean scanStaged(final K key, final T scanner) {
         if (!(this.valueSerializer instanceof IScannable<?>)) {
             throw new IllegalStateException("Value type of '" + this.specName + "' is not scannable: " + this.valueSerializer.getClass().getName());
+        }
+
+        if (this.storage.closed()) {
+            return false;
         }
 
         final byte[] compressed;

@@ -70,6 +70,7 @@
   `refresh_264_branch()` 在 `mc/26.4` 上依次提交/打标 `0.3.18+26.4` 与 `0.3.18+26.4.1`；
   `e2e/r60/prepare_github_repo.py` 主 README 改为全部版本 0.3.18 起支持 C2ME；docs 拷贝支持
   `R*-C2ME-*.md`（含本报告）。发布后保留历史 0.3.17 Releases，新增 7 个 0.3.18 Releases（各 4 附件）。
+- **发布验证（2026-12-30）**：GitHub API 确认共 14 个 Release（7 个历史 `0.3.17+<mc>` 保留 + 7 个新建 `0.3.18+<mc>` 各 4 附件；0.3.18 的 28 个附件 `digest` 与本地文件全部一致）；7 个分支 HEAD 与本地发布仓一致；7 个 `0.3.18` 标签指向正确提交；`main` 含 README/USAGE/CHANGELOG 与 `docs/R64-C2ME-ALL.md`；`MOD-DESCRIPTION.md` 在 GitHub 为 404。
 
 ## 3. 验证
 

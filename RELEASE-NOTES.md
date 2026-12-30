@@ -1,4 +1,4 @@
-# Cesium 0.3.17+26.2（Minecraft 26.2 / Fabric）发行说明
+# Cesium 0.3.18+26.2（Minecraft 26.2 / Fabric）发行说明
 
 > 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.2 持续移植 + 修复版**：上游当前最新代码停在 1.21.10（2025-10-26），没有 26.x 分支。本分支 `mc/26.2` 在上游 `dev/multiversion` 最新提交基础上移植到 26.2，并完成 60+ 轮审计、修复与实测。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.2 兼容包」。
 
@@ -19,7 +19,7 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 | Fabric Loader | **≥ 0.20.1** |
 | Java | **25** |
 | Fabric API | **不需要** |
-| 不兼容 | moonrise、c2me |
+| 不兼容 | moonrise（已兼容 C2ME-fabric） |
 
 客户端与专用服务器使用**同一个 jar**。安装 / 转换 / 切换配置前请先备份世界。
 
@@ -27,29 +27,29 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 文件 | 用途 | SHA-256 |
 |---|---|---|
-| `cesium-fabric-0.3.17+26.2.jar` | 安装到客户端或服务器 `mods/` | `9d0a56bebf1e1f5e16f82c3de043c067a8f7592855d398a1f852a731379761f5` |
-| `cesium-fabric-0.3.17+26.2-sources.jar` | 源码包，仅供查看代码 / 调试 | `e4ec34bf11f0be05b9e7746eca281af9cd004690e205c18fe8ebf8a6ff8af98c` |
-| `cesium-fabric-0.3.17+26.2-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+| `cesium-fabric-0.3.18+26.2.jar` | 安装到客户端或服务器 `mods/` | `2badd8b9da1fd1c4912b32c3ea0465579055e4d102a3d599be94ca861b35164b` |
+| `cesium-fabric-0.3.18+26.2-sources.jar` | 源码包，仅供查看代码 / 调试 | `278e78829395f1c032766a8c30fc2fc104d62cbc6d9a7a54e2275526495b895e` |
+| `cesium-fabric-0.3.18+26.2-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、SHA256SUMS） | 见 `SHA256SUMS.txt` |
 
 校验方式：
 ```
 sha256sum -c SHA256SUMS.txt
 ```
-Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.2.jar SHA256` 对照上表。
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.2.jar SHA256` 对照上表。
 
 ## 安装
 
 1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
-2. 把 `cesium-fabric-0.3.17+26.2.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+2. 把 `cesium-fabric-0.3.18+26.2.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
 3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
 4. **把已有世界转成 Cesium**：
    - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
    - 专用服务器：默认 `auto_convert=true` 会在启动时自动转换（日志会显示转换进度和 `World conversion finished successfully`）。
-5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 
 ## 本版亮点（0.3.17）
 
-- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 - 修正专用服务器拒绝启动时提示里的一处措辞：原提示写「to convert it once **without starting the server**」，实际 `--cesiumConvertTo` 是**启动阶段先转换、然后继续正常启动服务器**，提示已改为与行为一致。
 
 ## 近期已修（从 0.3.10 起的主要修复与优化）
@@ -69,6 +69,12 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.2.jar SHA256` 对照�
 - 转换取消 / 失败会留下 `.converting` 标记，世界不会以半成品启动；重跑可续上。
 - 损坏记录的原始字节会被隔离到 `<库>.corrupt/`，不会直接丢弃。
 
+## 本版更新（0.3.18，R64：C2ME-fabric 兼容 + 版本号升级）
+
+- **版本号升级**：`0.3.18+26.2` → `0.3.18+26.2`；Minecraft 目标与数据格式不变，jar/sources/release.zip 文件名同步更新。
+- **兼容 C2ME-fabric**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json`（`C2MEMixinPlugin` 仅在检测到 C2ME 时启用），在 C2ME chunk-IO rewrite 接管 `IOWorker` 时把 `store`/`loadAsync`/`scanChunk`/`setRawChunkData`/`synchronize` 路由到 Cesium LMDB，并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
+- **验证**：vanilla Mixin 静态核对 0 失败；7 个无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装 C2ME 对应版本构建均通过服务端方块/实体跨重启持久化（0 个 `.mca`）与 `dbverify PASS`。
+
 ## 验证
 
 本发行版在最终 jar 上跑过：
@@ -77,9 +83,11 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.2.jar SHA256` 对照�
 - 100 万区块压测（SSD）：写入、5 轮启停、Compact、双向转换全部通过。
 - GUI 真机：中/英文拒开页、失败屏、小分辨率布局、F3 统计均验证通过。
 
+- **0.3.18 / R64 C2ME-fabric 兼容验证**：vanilla Mixin 静态核对 0 失败；无 C2ME 与同装对应版本 C2ME-fabric 服务端启动、强制加载放置方块/生成实体跨重启读回、全程 0 个 `.mca`、玩家数据与 `dbverify PASS` 全部通过。
+
 ## 已知限制
 
-- 与 moonrise / c2me **不兼容**。
+- 与 moonrise **不兼容**；已兼容 C2ME-fabric。
 - 数据库没有跨进程锁，不要让两个进程同时打开同一个世界。
 - 明文模式（`disable_compression=true`）转换后首次保存量大，可能触发原版 60 秒 watchdog，需要把 `server.properties` 的 `max-tick-time` 设为 `-1` 或调大。
 - 维护界面的「压缩数据库」按钮只在开发环境显示，正式安装包不显示。

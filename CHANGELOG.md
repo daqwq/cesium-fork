@@ -1,5 +1,11 @@
 # Changelog（Cesium 26.2 移植修复版）
 
+## 0.3.18+26.2（2026-12-30，R64）
+
+- 版本号由 `0.3.17+26.2` 更新为 `0.3.18+26.2`（内容更新自动升版）。
+- **C2ME-fabric 兼容**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json` / `C2MEMixinPlugin`，C2ME chunk-IO rewrite 接管 `IOWorker` 时读写仍路由到 Cesium LMDB 并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
+- 验证：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言（适用脚本）；无 C2ME 与同装 C2ME 服务端方块/实体跨重启持久化、0 `.mca`、dbverify PASS。
+
 ## 0.3.17+26.2（2026-12-27，R55）
 
 - 新增面向使用者的使用说明 `USAGE.md`（分客户端 / 服务端）。

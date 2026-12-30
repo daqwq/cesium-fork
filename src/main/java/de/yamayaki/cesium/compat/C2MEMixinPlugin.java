@@ -19,8 +19,9 @@ public final class C2MEMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void onLoad(String mixinPackage) {
         FabricLoader loader = FabricLoader.getInstance();
-        this.apply = loader.isModLoaded("c2me")
-                && loader.isModLoaded("c2me-rewrites-chunkio")
+        // Do not require the outer aggregate mod id "c2me": c2me-rewrites-chunkio only depends on c2me-base
+        // and can also be installed as a standalone module without the aggregate outer mod.
+        this.apply = loader.isModLoaded("c2me-rewrites-chunkio")
                 && C2MEMixinPlugin.class.getClassLoader().getResource(C2ME_WORKER) != null;
     }
 

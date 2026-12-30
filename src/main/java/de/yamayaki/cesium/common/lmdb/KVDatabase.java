@@ -127,7 +127,17 @@ public class KVDatabase<K, V> {
         }
     }
 
+    /**
+     * Reads the current logical value: a staged (or in-flight commit snapshot) change wins over the committed
+     * row, so reads after a {@code store} do not roll back while the async LMDB commit is still pending.
+     */
     public V getValue(K key) {
+        final StagedValue<V> staged = this.getStagedValue(key);
+
+        if (staged.staged()) {
+            return staged.value();
+        }
+
         byte[] buf = this.getValueRaw(key);
 
         if (buf == null) {
@@ -351,6 +361,10 @@ public class KVDatabase<K, V> {
             throw new IllegalStateException("Value type of '" + this.specName + "' is not scannable: " + this.valueSerializer.getClass().getName());
         }
 
+        if (this.scanStaged(key, scanner)) {
+            return;
+        }
+
         byte[] bytes = this.getValueRaw(key);
 
         if (bytes == null) {
@@ -371,6 +385,15 @@ public class KVDatabase<K, V> {
     }
 
     public void stageChange(K key, V value) {
+        this.tryStageChange(key, value);
+    }
+
+    /**
+     * Stages a change unless staging has been sealed (or the environment closed). Returns {@code false} only when
+     * the write was rejected by shutdown, letting callers that report write completion to fail the future instead
+     * of silently claiming success. Identical-value no-op writes count as accepted.
+     */
+    public boolean tryStageChange(K key, V value) {
         try {
             byte[] data = null;
 
@@ -384,11 +407,11 @@ public class KVDatabase<K, V> {
                 // and commit a copy-on-write rewrite of data that is already stored: zstd CPU and LMDB
                 // churn for a no-op. Skip it; a changed value, a new key and a deletion fall through.
                 if (this.isCurrentValueIdentical(key, data)) {
-                    return;
+                    return true;
                 }
             }
 
-            this.stageChangeRaw(key, data);
+            return this.stageChangeRawInternal(key, data);
         } catch (IOException e) {
             throw new RuntimeException("Couldn't serialize value", e);
         }
@@ -453,6 +476,10 @@ public class KVDatabase<K, V> {
     }
 
     public void stageChangeRaw(final K key, final byte[] value) {
+        this.stageChangeRawInternal(key, value);
+    }
+
+    private boolean stageChangeRawInternal(final K key, final byte[] value) {
         byte[] data = null;
 
         if (value != null) {
@@ -462,7 +489,7 @@ public class KVDatabase<K, V> {
         boolean accepted;
 
         synchronized (this.pending) {
-            accepted = !this.sealing;
+            accepted = !this.sealing && !this.storage.closed();
 
             if (accepted) {
                 this.pending.put(key, data);
@@ -479,6 +506,8 @@ public class KVDatabase<K, V> {
             // passed its own `closed()` check can still arrive; say so instead of losing it silently.
             LOGGER.error("Rejecting a change for '{}' because the database is shutting down; this write is lost", this.specName);
         }
+
+        return accepted;
     }
 
     /**

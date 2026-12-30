@@ -153,9 +153,10 @@ public final class MaintenanceGuard {
     }
 
     /**
-     * The canonical identity of a path for guard comparisons: absolute, normalized, and - when it exists on
-     * disk - fully resolved (links, junctions, 8.3 aliases). Falls back to the plain normalized form for
-     * paths that do not exist yet (a fresh world's dimension directory, a conversion target not yet created).
+     * The canonical identity of a path for guard comparisons: absolute, normalized, and resolved through
+     * links/junctions/8.3 aliases even when the leaf does not exist yet. For a not-yet-created path we resolve
+     * the deepest existing ancestor and append the missing components, so a first open and a later open (or an
+     * open through a symlinked parent and a task through the real path) always produce the same key.
      */
     public static Path canonical(final Path path) {
         final Path absolute = path.toAbsolutePath().normalize();
@@ -163,7 +164,32 @@ public final class MaintenanceGuard {
         try {
             return absolute.toRealPath();
         } catch (final java.io.IOException unresolved) {
-            return absolute;
+            // Resolve the nearest existing ancestor and re-attach the missing suffix.
         }
+
+        final java.util.List<Path> missing = new java.util.ArrayList<>();
+        Path existing = absolute;
+
+        while (existing != null) {
+            try {
+                Path base = existing.toRealPath();
+
+                for (int i = missing.size() - 1; i >= 0; i--) {
+                    base = base.resolve(missing.get(i));
+                }
+
+                return base.normalize();
+            } catch (final java.io.IOException notExistingYet) {
+                Path name = existing.getFileName();
+
+                if (name != null) {
+                    missing.add(name);
+                }
+
+                existing = existing.getParent();
+            }
+        }
+
+        return absolute;
     }
 }

@@ -183,6 +183,8 @@ public class CesiumConfig {
             final Path configFile = this.resolveConfigTarget();
             boolean writeBack = true;
 
+            boolean unreadable = false;
+
             // Load from disk or create new default instance
             if (Files.isRegularFile(configFile)) {
                 try (final BufferedReader bufferedReader = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
@@ -199,6 +201,13 @@ public class CesiumConfig {
                     // which crashed the game/server on every start with no way out but deleting the file by hand.
                     // Keep the broken file around for inspection and fall back to the defaults instead.
                     writeBack = this.quarantineBrokenConfig(configFile, parseException);
+                } catch (final IOException readFailure) {
+                    // A locked/unreadable existing file (Windows sharing violation, permissions, disk error) used
+                    // to abort mod initialisation. Use the defaults in memory and leave the file untouched: writing
+                    // the defaults over it could destroy the only copy of the user's settings.
+                    LOGGER.warn("Could not read the Cesium config at {}; using defaults in memory and leaving the file "
+                            + "untouched so the user's settings are not overwritten", configFile, readFailure);
+                    unreadable = true;
                 }
             }
 
@@ -208,9 +217,9 @@ public class CesiumConfig {
                 config.normalize();
             }
 
-            if (!writeBack) {
-                // The broken file could not be moved aside. Leave it untouched instead of overwriting the
-                // only copy of the user's settings; the in-memory defaults keep the game running.
+            if (unreadable || !writeBack) {
+                // The broken or unreadable file could not be moved aside. Leave it untouched instead of overwriting
+                // the only copy of the user's settings; the in-memory defaults keep the game running.
                 return config;
             }
 

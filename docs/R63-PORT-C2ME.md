@@ -1,5 +1,8 @@
 # R63：26.1 兼容 C2ME-fabric（同版号 0.3.17+26.1 重建）
 
+> 注（R64，2026-12-30）：R64 已把同一套 C2ME-fabric 兼容层移植到其余六个版本，并将七个版本统一升版为 `0.3.18+<mc>`；下文 `0.3.17` 的 jar/sources/release.zip/SHA256SUMS 哈希为 R63 历史值（最新值见 `R64-C2ME-ALL.md` 与当前各版本目录），根文档/MOD 哈希已刷新为当前值。
+
+
 日期：2026-12-30
 源码目录：`cesium-26.1/`（分支 `mc/26.1`，HEAD `1302638` = R62 端口提交 `3e911a3` + 本兼容提交 `1302638`）
 产物：`dist/cesium-fabric-0.3.17+26.1.jar`、`-sources.jar`（桌面 `26.1/`，同版号覆盖重建）
@@ -118,8 +121,8 @@
   - 26.1.1：jar `dad0edd0985db39ce1485dfca82898a007c2e9dfa4ea6a137243a62c064cbf8b`；sources `7980ad71e521719c75a182afd0d7c87b7dd180bafd21940115aecb378a160d89`；release.zip `6a4065f6aff5c1d7d8bc66ee05cfff1b2f0c64ad3f8be09036830fc23d48acd7`；SHA256SUMS `bf2bf21653153465850601891ed3c771fc299209168ab0d4beb714243facdbbc`
   - 26.1：jar `7bb64ece5941eb147455c62d8444cfab9a5a485456daef9f4ec9181a081ede6e`；sources `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1`；release.zip `0b8a0e6583c343514b731422b6879c7cf84042fde8e54010af6a3ee0f617a9df`；SHA256SUMS `28dd80d561781338c7cfc42bd88b29666eccc065696ecfc8f7ada5ca83291daf`
 - 根文档（七版本，仅 26.1 标注 C2ME 已兼容，其余版本仍声明不兼容）：
-  `USAGE.md`（`886c1d421f42c50820e1e6170f2314c5191e98f44ec65173024beff003da5dfb`）、`README.md`（`0529e1e5a960e363cc53079840adae15dec1e7ba13c225021490b695ba97c308`）、`PUBLISHING.md`（`892e33b3c598092309a709166655679fe73cc557b3a958c428fa1623977cb473`）、
-  `MOD-DESCRIPTION.md` 自动生成 131 行（`9ce0db5d3eb04969db4be93c7bd16ab1fb1ad7126dd2cd9b83bc70479617186e`）；七版目录除 26.1 外其余 jar 未变（仅 zip/sums 因 USAGE 重打而更新）。
+  `USAGE.md`（`e4ad4b281237de0db8d8935111af16aad61ce3967647f7afc1709edf952483f0`）、`README.md`（`274890cea590e5b6f69a90a56ff9bbc6b3f39c215850d5974dcee62d49f6a5cf`）、`PUBLISHING.md`（`c05075478972c4b9a186f84f5cc37da9425b211d4c8780c34204383db00299c5`）、
+  `MOD-DESCRIPTION.md` 自动生成 132 行（`b48e9268a8cb7cda5e68f90b665e4f20188648dd418d713ddd3dc68dfa968d61`）；七版目录除 26.1 外其余 jar 未变（仅 zip/sums 因 USAGE 重打而更新）。
 - GitHub 自动发布：更新 `mc/26.1` 分支到新提交 `1302638`，更新标签/Release `0.3.17+26.1` 及 4 个附件，
   刷新 `main` 的 README/USAGE/CHANGELOG/docs（含 `R63-PORT-C2ME.md`，不上传 `MOD-DESCRIPTION.md`）。
 

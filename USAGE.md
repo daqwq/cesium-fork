@@ -6,21 +6,23 @@
 
 | 你的 Minecraft 版本 | GitHub Release | 主 jar | SHA-256 |
 |---|---|---|---|
-| **26.4.1**（推荐，兼容 26.4） | [0.3.19+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.4.1) | `cesium-fabric-0.3.19+26.4.1.jar` | `41a28ecfa2d8bba6d9476bb9c974f61d14945ea649bc72073e58ea826d264ec1` |
-| **26.4**（初版，兼容 26.4.1） | [0.3.19+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.4) | `cesium-fabric-0.3.19+26.4.jar` | `8f38c9326df0114fb9bbc2a74bb995e3704bbd771c4e9f283c770ed192c40b23` |
-| **26.3** | [0.3.19+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.3) | `cesium-fabric-0.3.19+26.3.jar` | `1b37c13cdb9a20bcceca2e8948157859bd4d4c664f6986fc425ee405dd956e34` |
-| **26.2** | [0.3.19+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.2) | `cesium-fabric-0.3.19+26.2.jar` | `ceb13229e9edaa51a343eb24c045dbaaa75cbc2e2ca63c95292dd43bdaf21e15` |
-| **26.1.2** | [0.3.19+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.1.2) | `cesium-fabric-0.3.19+26.1.2.jar` | `d20c0c83c42b3d15252f306b873eb94e27296eac544c74fe9d8f0a0067341ed0` |
-| **26.1.1** | [0.3.19+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.1.1) | `cesium-fabric-0.3.19+26.1.1.jar` | `6993663b32b75f73052da5b6c49a149524729e785c3f5f97853daf9fc46f612b` |
-| **26.1** | [0.3.19+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.19%2B26.1) | `cesium-fabric-0.3.19+26.1.jar` | `ec09e264ccbc43ca3fa8b65a9fb280abd31c0aacd9da553cb733c9677190b78c` |
+| **26.4.1**（推荐，兼容 26.4） | [0.3.20+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.4.1) | `cesium-fabric-0.3.20+26.4.1.jar` | `b29fbe4ec6c9a54e47314f3ada482b9c1a94bfb9856b1df8a25e798ea550d0b4` |
+| **26.4**（初版，兼容 26.4.1） | [0.3.20+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.4) | `cesium-fabric-0.3.20+26.4.jar` | `d8be53ccbd8db1e0bda34991463929b0319fe46cc485547d49522e4cd8cdadce` |
+| **26.3** | [0.3.20+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.3) | `cesium-fabric-0.3.20+26.3.jar` | `d3d13bfa61fd883f00a86cfd6c9a73a0c68b57e7e6e78bd93165c79f8475f374` |
+| **26.2** | [0.3.20+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.2) | `cesium-fabric-0.3.20+26.2.jar` | `d52fca38e16f6d0d44c11fb0fecda5d911d91afa400973e49591f19f136faa57` |
+| **26.1.2** | [0.3.20+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.1.2) | `cesium-fabric-0.3.20+26.1.2.jar` | `f13c21c9e8ef23b584bcd626f54310c3aa63a9dd9ff8b176601f77c8e7d13b17` |
+| **26.1.1** | [0.3.20+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.1.1) | `cesium-fabric-0.3.20+26.1.1.jar` | `c6e2c4355262fc3523c864a10e017891f48a1b4cc0e9ea7a3a2c963add1b07c9` |
+| **26.1** | [0.3.20+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.20%2B26.1) | `cesium-fabric-0.3.20+26.1.jar` | `a05f05dbc609a75f6a3604e92930f9a31f4579516bd3a2c0504c7da8fd371be9` |
 
 > **C2ME-fabric 兼容说明**：自 0.3.18（R64，2026-12-30）起，全部七个版本（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1）均已移除 `breaks: c2me` 并带可选 C2ME 兼容层，可与 C2ME-fabric 同时使用（C2ME 接管区块 IO 时仍以 Cesium LMDB 为唯一活库，不读写 `.mca`）。
 
 > **0.3.19 / R65 C2ME 修复**：修复与 C2ME-fabric 同装时同一 worker 写后立即读可能读到旧值的问题（区块/POI/实体读写全部优先读取尚未落盘的 staged 数据），并在关闭存储时排空写入链并刷盘，避免关服丢失最后写入；数据格式不变，可直接用 0.3.19 jar 替换 0.3.18 jar。
 
-这些版本的功能与修复内容完全相同（同属 0.3.19 系列）；各版本只是额外适配了对应 Minecraft 版本的底层接口变化（26.3、26.4 / 26.4.1、26.1.2、26.1.1、26.1），使用方式没有任何区别，因此下文不再按版本拆分。26.4 与 26.4.1 两版的 jar 逻辑一致，均同时兼容 Minecraft 26.4 与 26.4.1（26.4.1 为最新版号，26.4 作为初版保留）；26.1 / 26.1.1 / 26.1.2 / 26.2 同为旧版接口，源码逻辑一致（仅构建目标/版号不同，分别仅适用于对应 Minecraft 版本）。
+> **0.3.20 / R66 数据安全与 C2ME 修复（2026-12-30）**：① Cesium → Anvil 导出现在拒绝带 `.converting` 未完成转换标记的 Cesium 源库，避免把未转换完整的子集镜像到原版文件并删去尚未导入的数据；② 普通（无 C2ME）`IOWorker` 区块/POI/实体与玩家背包/统计/进度的 `getValue`/`scan` 读取也会先返回待提交 staged 数据，避免异步提交滞后时回档；③ LMDB map 扩容改为几何增长（至少 +max(resizeStep, 25% map, 4MiB)），修复压缩后小 map 单大批次撞 64 步扩容上限失败；④ C2ME 同装写入改为按区块位置的独立 FIFO 队列，慢序列化 future 不再阻塞同 worker 其它区块，`setRawChunkData(Future)` 不再 `.join()` 阻塞，关闭时封闭新写入并排空全部位置队列再刷盘，已拒绝写入以异常 future 报告而非假成功，`loadAsync` 回调不再在写链线程内联执行；⑤ `C2MEMixinPlugin` 只要求 `c2me-rewrites-chunkio`（不强制外层聚合包 `c2me` id），独立子模块安装同样受保护；⑥ 路径 canonical 解析最近存在祖先以消除未创建子目录的别名双键，`SerializingCursor` 跨线程 close 直接拒绝防读锁泄漏，`Cesium-Async-Save` 线程改为 daemon 防异常关服时 JVM 不退。数据格式不变，可直接用 0.3.20 jar 替换旧版 jar（升级前请备份世界）。
 
-校验：在对应 Release内执行 `sha256sum -c SHA256SUMS.txt`；Windows 可用 `certutil -hashfile cesium-fabric-0.3.19+<对应版本>.jar SHA256` 对照上表。
+这些版本的功能与修复内容完全相同（同属 0.3.20 系列）；各版本只是额外适配了对应 Minecraft 版本的底层接口变化（26.3、26.4 / 26.4.1、26.1.2、26.1.1、26.1），使用方式没有任何区别，因此下文不再按版本拆分。26.4 与 26.4.1 两版的 jar 逻辑一致，均同时兼容 Minecraft 26.4 与 26.4.1（26.4.1 为最新版号，26.4 作为初版保留）；26.1 / 26.1.1 / 26.1.2 / 26.2 同为旧版接口，源码逻辑一致（仅构建目标/版号不同，分别仅适用于对应 Minecraft 版本）。
+
+校验：在对应 Release内执行 `sha256sum -c SHA256SUMS.txt`；Windows 可用 `certutil -hashfile cesium-fabric-0.3.20+<对应版本>.jar SHA256` 对照上表。
 
 ---
 
@@ -44,7 +46,7 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 | Fabric API | **不需要**（不装也能用） |
 | 不兼容 | moonrise（不要同时装；已兼容 C2ME-fabric） |
 
-- 客户端：把对应 Release 的 jar（26.1 用 `cesium-fabric-0.3.19+26.1.jar`，26.1.1 用 `cesium-fabric-0.3.19+26.1.1.jar`，26.1.2 用 `cesium-fabric-0.3.19+26.1.2.jar`，26.4.1 用 `cesium-fabric-0.3.19+26.4.1.jar`（推荐，兼容 26.4.1 与 26.4），26.4 用 `cesium-fabric-0.3.19+26.4.jar`（初版，同样兼容 26.4.1 与 26.4），26.3 用 `cesium-fabric-0.3.19+26.3.jar`，26.2 用 `cesium-fabric-0.3.19+26.2.jar`）放进 `.minecraft/mods/`
+- 客户端：把对应 Release 的 jar（26.1 用 `cesium-fabric-0.3.20+26.1.jar`，26.1.1 用 `cesium-fabric-0.3.20+26.1.1.jar`，26.1.2 用 `cesium-fabric-0.3.20+26.1.2.jar`，26.4.1 用 `cesium-fabric-0.3.20+26.4.1.jar`（推荐，兼容 26.4.1 与 26.4），26.4 用 `cesium-fabric-0.3.20+26.4.jar`（初版，同样兼容 26.4.1 与 26.4），26.3 用 `cesium-fabric-0.3.20+26.3.jar`，26.2 用 `cesium-fabric-0.3.20+26.2.jar`）放进 `.minecraft/mods/`
 - 专用服务器：把同一个 jar 放进 `<服务器目录>/mods/`
 - 首次启动后会在游戏/服务器目录的 `config/cesium.json` 生成配置文件（首次无配置也可直接玩）
 - **界面语言随游戏语言**（内置简体中文 / English；不依赖 Fabric API）
@@ -237,7 +239,7 @@ moonrise 不能（模组声明不兼容）。C2ME-fabric 自 0.3.18（R64，2026
 一般把 `mods/` 里的 jar 换成对应 Minecraft 版本的新版本即可，数据不需要重新转换；升级前先备份世界、停服替换。
 
 **从旧版本升级到新版本要注意什么？**
-把 `mods/` 里的 jar 换成对应新版本的 jar 即可（例如 26.1 用 `cesium-fabric-0.3.19+26.1.jar`；26.1.1 用 `cesium-fabric-0.3.19+26.1.1.jar`；26.1.2 用 `cesium-fabric-0.3.19+26.1.2.jar`；26.4.1 用 `cesium-fabric-0.3.19+26.4.1.jar`（推荐），或 26.4 初版 `cesium-fabric-0.3.19+26.4.jar`，两者均同时兼容 Minecraft 26.4.1 与 26.4；26.3 用 `cesium-fabric-0.3.19+26.3.jar`），Cesium 库数据不需要重新转换（库格式未变）。首次用新版本（如 26.3、26.4 / 26.4.1）打开旧版本（如 26.2、26.3、26.4）的世界时，游戏会按原版机制做一次数据升级（DataFixer），大世界可能明显变慢，这属于原版行为（不装 Cesium 同样如此）；建议提前备份并耐心等待，或先在原版新版本里运行一次 `--forceUpgrade`。不同 Minecraft 版本的 jar 不能混用。
+把 `mods/` 里的 jar 换成对应新版本的 jar 即可（例如 26.1 用 `cesium-fabric-0.3.20+26.1.jar`；26.1.1 用 `cesium-fabric-0.3.20+26.1.1.jar`；26.1.2 用 `cesium-fabric-0.3.20+26.1.2.jar`；26.4.1 用 `cesium-fabric-0.3.20+26.4.1.jar`（推荐），或 26.4 初版 `cesium-fabric-0.3.20+26.4.jar`，两者均同时兼容 Minecraft 26.4.1 与 26.4；26.3 用 `cesium-fabric-0.3.20+26.3.jar`），Cesium 库数据不需要重新转换（库格式未变）。首次用新版本（如 26.3、26.4 / 26.4.1）打开旧版本（如 26.2、26.3、26.4）的世界时，游戏会按原版机制做一次数据升级（DataFixer），大世界可能明显变慢，这属于原版行为（不装 Cesium 同样如此）；建议提前备份并耐心等待，或先在原版新版本里运行一次 `--forceUpgrade`。不同 Minecraft 版本的 jar 不能混用。
 
 ---
 

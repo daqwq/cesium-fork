@@ -235,13 +235,13 @@ public class LMDBInstance {
                 return;
             }
 
-            for (final KVDatabase<?, ?> txn : this.databases.values()) {
-                txn.prepareCommit();
-            }
-
             int growAttempts = 0;
 
             try {
+                for (final KVDatabase<?, ?> txn : this.databases.values()) {
+                    txn.prepareCommit();
+                }
+
                 for (int attempts = 1; attempts < MAX_COMMIT_ATTEMPTS + 1; attempts++) {
                     // Signal liveness before the (potentially long) native commit. A waiter on close() must see
                     // progress even while one big commit is in flight - committedChanges does not move until it ends.
@@ -350,7 +350,12 @@ public class LMDBInstance {
 
     private void growMap() {
         final long oldSize = this.env.info().mapSize;
-        final long newSize = oldSize + this.resizeStep;
+        // Geometric growth (at least +25% of current map, and never a tiny fixed step below 4 MiB) avoids
+        // hitting the 64-step budget on a post-compact database whose initial map size is small (player DBs
+        // previously got at most 64 * 384 KiB = 24 MiB of growth per commit).
+        final long quarter = oldSize / 4L;
+        final long step = Math.max(this.resizeStep, Math.max(quarter, 4L * 1024L * 1024L));
+        final long newSize = (oldSize > Long.MAX_VALUE - step) ? Long.MAX_VALUE : (oldSize + step);
 
         this.env.setMapSize(newSize);
 

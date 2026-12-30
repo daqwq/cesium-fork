@@ -97,6 +97,13 @@ public class DatabaseCompact extends AbstractTask {
                 throw new IllegalStateException("Could not commit staged changes before compacting " + source.getFileName());
             }
 
+            if (!lmdb.teardownComplete()) {
+                // The environment did not close cleanly; its file may still be mapped. Replacing the original
+                // while the old mapping exists is unsafe on Windows (and leaves a stale mapping on POSIX).
+                throw new IllegalStateException("The Cesium database environment did not close cleanly while compacting "
+                        + source.getFileName());
+            }
+
             FileHelper.atomicReplace(target, source);
         } catch (final Throwable t) {
             throw new RuntimeException("Failed to compact " + source.getFileName() + ".", t);

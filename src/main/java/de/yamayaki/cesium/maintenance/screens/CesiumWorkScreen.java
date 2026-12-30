@@ -112,7 +112,9 @@ public class CesiumWorkScreen extends Screen {
         // failure is recorded in the worker's catch block, a few instructions before `running` flips to false; a
         // resize (which rebuilds the buttons) in that window must not offer Back while the task is still running.
         final boolean failed = !this.cesiumTask.running() && this.cesiumTask.failed();
-        final boolean hasSkippedRecords = !this.cesiumTask.running() && this.cesiumTask.skippedRecords() > 0;
+        final boolean hasSkippedRecords = !this.cesiumTask.running()
+                && this.cesiumTask.skippedRecords() > 0
+                && !this.cesiumTask.cancelled();
         final boolean needsAcknowledgement = failed || hasSkippedRecords;
 
         // A conversion that skipped unreadable records must not close on the same tick it finishes: the skip
@@ -142,7 +144,7 @@ public class CesiumWorkScreen extends Screen {
             return;
         }
 
-        if (this.cesiumTask.failed() || this.cesiumTask.skippedRecords() > 0) {
+        if (this.cesiumTask.failed() || (this.cesiumTask.skippedRecords() > 0 && !this.cesiumTask.cancelled())) {
             // Report the real outcome: a failure must neither be passed off as a success nor flash by for a
             // single frame. Switching back to the world list immediately made a failed conversion look exactly
             // like a cancel, so the half-converted world was one click away from being started. Skipped records
@@ -176,7 +178,9 @@ public class CesiumWorkScreen extends Screen {
             return;
         }
 
-        this.cesium$finish(false);
+        // Closing a task that already finished must report its actual result; a plain false turned a successful
+        // conversion that completed before the next tick() into a reported failure/cancel.
+        this.cesium$finish(!this.cesiumTask.failed() && !this.cesiumTask.cancelled());
     }
 
     @Override
@@ -219,7 +223,7 @@ public class CesiumWorkScreen extends Screen {
         final boolean stopped = !this.cesiumTask.running();
         final boolean failed = stopped && this.cesiumTask.failed();
         final int skipped = this.cesiumTask.skippedRecords();
-        final boolean skippedNotice = stopped && skipped > 0;
+        final boolean skippedNotice = stopped && skipped > 0 && !this.cesiumTask.cancelled();
         final boolean terminalNotice = failed || skippedNotice;
 
         final Component shownTitle = failed

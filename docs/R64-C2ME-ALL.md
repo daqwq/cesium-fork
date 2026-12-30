@@ -1,5 +1,8 @@
 # R64：全部七个版本兼容 C2ME-fabric，并统一升版 0.3.18（2026-12-30）
 
+> 注（R65，2026-12-30）：R65 修复了 C2ME 同装写后立即读的 staged 值可见性与关闭存储时写入链排空/刷盘问题，七个版本升版为 `0.3.19+<mc>`；下文 `0.3.18` 的 jar/zip/sums 哈希与提交为 R64 历史值，根文档/MOD 哈希已刷新为当前值。最新见 `R65-C2ME-FIX.md`。
+
+
 日期：2026-12-30
 源码：`cesium-26.4` / `cesium-26.3` / `cesium-26.2` / `cesium-26.1.2` / `cesium-26.1.1` / `cesium-26.1` 六个独立仓
 交付：桌面 `D:\Users\23777\Desktop\dsh\cesium\` 下七个版本目录，全部更新为 `0.3.18+<mc>`；
@@ -138,8 +141,8 @@
 | 26.1.1 | `0.3.18+26.1.1` | 12,468,721 B / `2af378bd317f8f7f72c8848b09257b693876b060ced2359a7664a417137dcfc1` | 248,264 B / `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1` | `19780f76fcef850908bf277d3f537bb159cce4357feabac6cc88ab6f8dff609d` | `367c0a9206dfb889e88b00e67a2c9ce5df848f159dc2070fb373a70e099cb605` |
 | 26.1 | `0.3.18+26.1` | 12,468,719 B / `5648eb368f7bfbbd7073eaea1ef839ff67b3118782e833259f918fafb48a973b` | 248,264 B / `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1` | `dbe0b1fc913c68d13960a2512da364e64164de88791f3b8fa43c6bf319062f24` | `3906100d25b7f687f650252030a0d1e53c5aee3e31486b7a9917a1a3206e4181` |
 
-- 根文档：`USAGE.md` `e4ad4b281237de0db8d8935111af16aad61ce3967647f7afc1709edf952483f0`；`README.md` `274890cea590e5b6f69a90a56ff9bbc6b3f39c215850d5974dcee62d49f6a5cf`；`PUBLISHING.md` `c05075478972c4b9a186f84f5cc37da9425b211d4c8780c34204383db00299c5`；
-  `MOD-DESCRIPTION.md` 132 行 `b48e9268a8cb7cda5e68f90b665e4f20188648dd418d713ddd3dc68dfa968d61`。
+- 根文档：`USAGE.md` `d7c047c2c7af90e08d4bd744f55fbb8a98cb17a53f31273e55bbc7bd5fb0910c`；`README.md` `64930261554dacedc8ef2181350f827f606965128c508dc5b672d7b801c7abc4`；`PUBLISHING.md` `bf3999cdc0917da06af56380d76c6fb4d8db0e36948463b2dce804f81515cb7f`；
+  `MOD-DESCRIPTION.md` 132 行 `60c9086864f285acbd88a2c2c29f15356a859700bb5c3bdfdca4eb3bd04a1f84`。
 - 七个版本目录各自 `sha256sum -c SHA256SUMS.txt` 全 OK（26.2 含 history/ 共 44 文件）；根/`release/`
   副本一致（已由 `e2e/r58/audit_all_final.py` 终检）。
 

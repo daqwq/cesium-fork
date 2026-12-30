@@ -83,6 +83,8 @@
   `MOD-DESCRIPTION.md` 132 行 `60c9086864f285acbd88a2c2c29f15356a859700bb5c3bdfdca4eb3bd04a1f84`。
 - 七个版本目录 `sha256sum -c SHA256SUMS.txt` 全 OK；`release/` 镜像与根/`release/PUBLISHING-MULTI.md` 同步；
   `e2e/r58/audit_all_final.py` 终检通过（仅剩 26.2 既有未跟踪目录提示）。
+- GitHub 自动发布：刷新 7 个源码分支与 7 个 `0.3.19` 新标签，新建 7 个 `0.3.19+<mc>` Release（各 4 附件：主 jar、sources、release.zip、SHA256SUMS），保留历史 0.3.17 / 0.3.18 Releases；`main` 同步 README/USAGE/统一 CHANGELOG 与 `docs/R65-C2ME-FIX.md`（不含 `MOD-DESCRIPTION.md`）。
+- **发布验证（2026-12-30）**：GitHub API 确认共 21 个 Release（7 个历史 0.3.17 + 7 个 0.3.18 保留，新建 7 个 0.3.19 各 4 附件；0.3.19 的 28 个附件 `digest` 与本地文件全部一致）；7 个分支 HEAD 与本地发布仓一致；7 个 `0.3.19` 标签指向正确提交；`main` 含 README/USAGE/CHANGELOG 与 `docs/R65-C2ME-FIX.md`；`MOD-DESCRIPTION.md` 在 GitHub 为 404。
 
 ## 5. 限制与后续
 

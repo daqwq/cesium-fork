@@ -1,4 +1,4 @@
-# Cesium 0.3.18+26.3（Minecraft 26.3 / Fabric）发行说明
+# Cesium 0.3.19+26.3（Minecraft 26.3 / Fabric）发行说明
 
 > 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.x 持续移植 + 修复版**：上游当前最新代码停在 1.21.10（2025-10-26），没有 26.x 分支。本分支 `mc/26.3` 基于已完成的 26.2 持续移植修复版（0.3.17+26.2，60+ 轮审计、修复与实测）继续适配到 26.3。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.3 兼容包」。
 
@@ -27,20 +27,20 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 文件 | 用途 | SHA-256 |
 |---|---|---|
-| `cesium-fabric-0.3.18+26.3.jar` | 安装到客户端或服务器 `mods/` | `91def1fa447e97739859b8da7869468646651384b3927efb5770b0e420b60960` |
-| `cesium-fabric-0.3.18+26.3-sources.jar` | 源码包，仅供查看代码 / 调试 | `0d035a7ea84f4addb71f8d60d2762dd6be642f5911f840691d9e7e37377e6e11` |
-| `cesium-fabric-0.3.18+26.3-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+| `cesium-fabric-0.3.19+26.3.jar` | 安装到客户端或服务器 `mods/` | `1b37c13cdb9a20bcceca2e8948157859bd4d4c664f6986fc425ee405dd956e34` |
+| `cesium-fabric-0.3.19+26.3-sources.jar` | 源码包，仅供查看代码 / 调试 | `9e4c74a8cb26bf179e5d8bfa5625ea28842e42ec99db40e068c4f55c9a3d76f7` |
+| `cesium-fabric-0.3.19+26.3-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、SHA256SUMS） | 见 `SHA256SUMS.txt` |
 
 校验方式：
 ```
 sha256sum -c SHA256SUMS.txt
 ```
-Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.3.jar SHA256` 对照上表。
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.19+26.3.jar SHA256` 对照上表。
 
 ## 安装
 
 1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
-2. 把 `cesium-fabric-0.3.18+26.3.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+2. 把 `cesium-fabric-0.3.19+26.3.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
 3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
 4. **把已有世界转成 Cesium**：
    - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
@@ -77,9 +77,15 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.3.jar SHA256` 对照�
 
 ## 本版更新（0.3.18，R64：C2ME-fabric 兼容 + 版本号升级）
 
-- **版本号升级**：`0.3.18+26.3` → `0.3.18+26.3`；Minecraft 目标与数据格式不变，jar/sources/release.zip 文件名同步更新。
+- **版本号升级**：`0.3.19+26.3` → `0.3.19+26.3`；Minecraft 目标与数据格式不变，jar/sources/release.zip 文件名同步更新。
 - **兼容 C2ME-fabric**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json`（`C2MEMixinPlugin` 仅在检测到 C2ME 时启用），在 C2ME chunk-IO rewrite 接管 `IOWorker` 时把 `store`/`loadAsync`/`scanChunk`/`setRawChunkData`/`synchronize` 路由到 Cesium LMDB，并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
 - **验证**：vanilla Mixin 静态核对 0 失败；7 个无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装 C2ME 对应版本构建均通过服务端方块/实体跨重启持久化（0 个 `.mca`）与 `dbverify PASS`。
+
+## 本版更新（0.3.19，R65：C2ME 同装读写与关服刷盘修复）
+
+- **版本号升级**：`0.3.18+26.3` → `0.3.19+26.3`（内容更新自动升版）；Minecraft 目标与数据格式不变。
+- **C2ME 同装写后读修复**：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值。② 关闭 `C2MEStorageVanillaInterface` 时先排空 Cesium 写入链并 `flushChanges()`，避免 C2ME 自身 close 不等待队列导致关服丢最后写入。③ C2ME 原版后端只在 database 与 spec 均挂载后才关闭，避免挂载窗口落到已关闭后端。
+- **验证**：vanilla Mixin 145/146 项 0 失败；7 探针 198 断言 0 失败；无 C2ME 与同装 C2ME 服务端矩阵 7 版全过（0 `.mca`、跨重启读回、dbverify PASS）；staged 探针 11/11。
 
 ## 验证
 
@@ -90,6 +96,8 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.3.jar SHA256` 对照�
 - GUI 真机：中/英文拒开页、失败屏、小分辨率布局、F3 统计均验证通过。
 
 - **0.3.18 / R64 C2ME-fabric 兼容验证**：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装对应版本 C2ME-fabric 服务端启动、强制加载放置方块/生成实体跨重启读回、全程 0 个 `.mca`、玩家数据与 `dbverify PASS` 全部通过。
+
+- **0.3.19 / R65 C2ME 修复验证**：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值；七版 vanilla Mixin 145/146 项 0 失败、7 探针 198 断言 0 失败、无 C2ME 与同装 C2ME 服务端矩阵 7 版全部通过（0 `.mca`、跨重启读回、dbverify PASS）、staged 探针 11/11。
 
 ## 已知限制
 

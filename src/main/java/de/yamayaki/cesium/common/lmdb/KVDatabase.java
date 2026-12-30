@@ -33,6 +33,13 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 public class KVDatabase<K, V> {
     private static final Logger LOGGER = LoggerFactory.getLogger(KVDatabase.class);
 
+    /**
+     * Result of a pending-write lookup. {@code staged} distinguishes "the key has a pending change" from
+     * "there is no pending change"; a staged deletion has {@code staged == true} and a {@code null} value.
+     */
+    public record StagedValue<V>(boolean staged, V value) {
+    }
+
     private final Object2ReferenceMap<K, byte[]> pending = new Object2ReferenceOpenHashMap<>();
     private final Object2ReferenceMap<K, byte[]> snapshot = new Object2ReferenceOpenHashMap<>();
 
@@ -137,6 +144,79 @@ public class KVDatabase<K, V> {
 
             throw new CorruptDataException("Failed to deserialize value for key " + key + " in '" + this.specName + "'", unreadable);
         }
+    }
+
+    /**
+     * Returns the value of a key that is staged but not committed yet, so an IOWorker can serve a
+     * read-after-write before the next flush. A value in the commit snapshot also counts as visible while the
+     * commit is in flight: it has left {@code pending} but the committed row still holds the previous value.
+     */
+    public StagedValue<V> getStagedValue(final K key) {
+        final byte[] compressed;
+
+        synchronized (this.pending) {
+            if (this.pending.containsKey(key)) {
+                compressed = this.pending.get(key);
+            } else if (this.committing && this.snapshot.containsKey(key)) {
+                compressed = this.snapshot.get(key);
+            } else {
+                return new StagedValue<>(false, null);
+            }
+        }
+
+        if (compressed == null) {
+            return new StagedValue<>(true, null);
+        }
+
+        try {
+            return new StagedValue<>(true, this.valueSerializer.deserialize(this.compressor.decompress(compressed)));
+        } catch (final Throwable unreadable) {
+            throw new CorruptDataException("Failed to decode staged value for key " + key + " in '" + this.specName + "'", unreadable);
+        }
+    }
+
+    /**
+     * Streaming-scan the staged value of {@code key} if there is one. Returns {@code false} when the key has no
+     * pending change (the caller should fall back to the committed value); returns {@code true} when the scan was
+     * handled, including a staged deletion (nothing to scan).
+     */
+    @SuppressWarnings("unchecked")
+    public <T> boolean scanStaged(final K key, final T scanner) {
+        if (!(this.valueSerializer instanceof IScannable<?>)) {
+            throw new IllegalStateException("Value type of '" + this.specName + "' is not scannable: " + this.valueSerializer.getClass().getName());
+        }
+
+        final byte[] compressed;
+
+        synchronized (this.pending) {
+            if (this.pending.containsKey(key)) {
+                compressed = this.pending.get(key);
+            } else if (this.committing && this.snapshot.containsKey(key)) {
+                compressed = this.snapshot.get(key);
+            } else {
+                return false;
+            }
+        }
+
+        if (compressed == null) {
+            return true;
+        }
+
+        final byte[] bytes;
+
+        try {
+            bytes = this.compressor.decompress(compressed);
+        } catch (final Throwable unreadable) {
+            throw new CorruptDataException("Failed to decode staged value for key " + key + " in '" + this.specName + "'", unreadable);
+        }
+
+        try {
+            ((IScannable<T>) this.valueSerializer).scan(bytes, scanner);
+        } catch (final Throwable ex) {
+            throw new CorruptDataException("Failed to scan staged value for key " + key + " in '" + this.specName + "'", ex);
+        }
+
+        return true;
     }
 
     /**

@@ -40,7 +40,12 @@ public abstract class MixinMinecraftServer {
             throw new IllegalStateException("Save Executor already set!");
         }
 
-        this.saveExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "Cesium-Async-Save"));
+        this.saveExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "Cesium-Async-Save");
+            // Daemon so an exception that aborts stopServer before its TAIL cannot keep the JVM alive forever.
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     @Inject(method = "tickServer", at = @At("RETURN"))

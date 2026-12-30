@@ -1,4 +1,4 @@
-# Cesium 0.3.18+26.1（Minecraft 26.1 / Fabric）发行说明
+# Cesium 0.3.19+26.1（Minecraft 26.1 / Fabric）发行说明
 
 > 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.1 持续移植 + 修复版**：上游最新代码停在 1.21.x（2025-10-26），没有 26.x 分支。本分支 `mc/26.1` 基于已完成的 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 持续移植修复版（0.3.17 系列，60+ 轮审计、修复与实测）的 26.1.1 线源码（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `3a9734c`）继续适配到 Minecraft 26.1。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.1 兼容包」。
 
@@ -27,20 +27,20 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 文件 | 用途 | SHA-256 |
 |---|---|---|
-| `cesium-fabric-0.3.18+26.1.jar` | 安装到客户端或服务器 `mods/`（仅 Minecraft 26.1） | `5648eb368f7bfbbd7073eaea1ef839ff67b3118782e833259f918fafb48a973b` |
-| `cesium-fabric-0.3.18+26.1-sources.jar` | 源码包，仅供查看代码 / 调试 | `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1` |
-| `cesium-fabric-0.3.18+26.1-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+| `cesium-fabric-0.3.19+26.1.jar` | 安装到客户端或服务器 `mods/`（仅 Minecraft 26.1） | `ec09e264ccbc43ca3fa8b65a9fb280abd31c0aacd9da553cb733c9677190b78c` |
+| `cesium-fabric-0.3.19+26.1-sources.jar` | 源码包，仅供查看代码 / 调试 | `0925f1a885323c4aa336ce0ea769e5f8d831730c40091790bbc85b69ab782224` |
+| `cesium-fabric-0.3.19+26.1-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
 
 校验方式：
 ```
 sha256sum -c SHA256SUMS.txt
 ```
-Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.1.jar SHA256` 对照上表。
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.19+26.1.jar SHA256` 对照上表。
 
 ## 安装
 
 1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
-2. 把 `cesium-fabric-0.3.18+26.1.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+2. 把 `cesium-fabric-0.3.19+26.1.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
 3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
 4. **把已有世界转成 Cesium**：
    - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
@@ -49,7 +49,7 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.1.jar SHA256` 对照�
 
 ## 26.1 适配内容（本版）
 
-- **适配 Minecraft 26.1**：基于 26.1.1 线 `0.3.17+26.1.1`（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `0.3.17+26.1.2` / `3a9734c`，再往前为 26.2 线 `906c14b`）的 0.3.17 移植修复版源码，仅将构建目标改为 Minecraft 26.1、版号改为 `0.3.18+26.1`（分支 `mc/26.1`，提交 `1302638`；`fabric.mod.json` 依赖 `minecraft 26.1`）。
+- **适配 Minecraft 26.1**：基于 26.1.1 线 `0.3.17+26.1.1`（`cesium-26.1.1`，提交 `29ca77f`；其基线为 26.1.2 线 `0.3.17+26.1.2` / `3a9734c`，再往前为 26.2 线 `906c14b`）的 0.3.17 移植修复版源码，仅将构建目标改为 Minecraft 26.1、版号改为 `0.3.19+26.1`（分支 `mc/26.1`，提交 `1302638`；`fabric.mod.json` 依赖 `minecraft 26.1`）。
 - 26.1 与 26.1.1 接口一致（`RegionFileStorage.getRegionFile(ChunkPos)` 1 参等），源码无需修改即可编译通过；静态 Mixin 核对 20 个 Mixin 145 项 0 失败。
 - **功能与修复/优化内容与 0.3.17+26.1.1 / 0.3.17+26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 完全一致**：交付根目录统一的使用说明 `USAGE.md` 与全部修复内容原样继承。
 - **兼容 C2ME-fabric（0.3.18 / R64，2026-12-30，全部版本）**：移除 `breaks: c2me`，新增可选 C2ME 兼容 mixin/plugin（仅检测到 C2ME 时启用）。C2ME 接管 IOWorker 时，区块/POI/实体读写仍全部走 Cesium LMDB，并关闭 C2ME 的闲置原版 RegionFileStorage 后端，不读写 `.mca`；未装 C2ME 时行为不变。实测 C2ME 0.3.7-alpha（dev/26.1.0 分支构建）与 0.4.0-beta.1.0 均可同时加载。
@@ -70,6 +70,12 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.1.jar SHA256` 对照�
 - 转换取消 / 失败会留下 `.converting` 标记，世界不会以半成品启动；重跑可续上。
 - 损坏记录的原始字节会被隔离到 `<库>.corrupt/`，不会直接丢弃。
 
+## 本版更新（0.3.19，R65：C2ME 同装读写与关服刷盘修复）
+
+- **版本号升级**：`0.3.18+26.1` → `0.3.19+26.1`（内容更新自动升版）；Minecraft 目标与数据格式不变。
+- **C2ME 同装写后读修复**：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值。② 关闭 `C2MEStorageVanillaInterface` 时先排空 Cesium 写入链并 `flushChanges()`，避免 C2ME 自身 close 不等待队列导致关服丢最后写入。③ C2ME 原版后端只在 database 与 spec 均挂载后才关闭，避免挂载窗口落到已关闭后端。
+- **验证**：vanilla Mixin 145/146 项 0 失败；7 探针 198 断言 0 失败；无 C2ME 与同装 C2ME 服务端矩阵 7 版全过（0 `.mca`、跨重启读回、dbverify PASS）；staged 探针 11/11。
+
 ## 验证
 
 本发行版在最终 jar 上跑过：
@@ -80,6 +86,8 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.1.jar SHA256` 对照�
 - **C2ME-fabric 兼容（0.3.18 / R64，2026-12-30，全部版本）**：同装 C2ME 时服务端 9 场景 **32/32**、7 探针 **198 断言**；强制加载放置方块/生成实体跨重启持久化（0 个 `.mca`）、C2ME 实验 raw chunk serializer、真客户端 GUI 进入无 `.mca` 世界并 F3 统计/保存退出、`dbverify PASS` 全部通过。
 
 - **0.3.18 / R64 C2ME-fabric 兼容验证**：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装对应版本 C2ME-fabric 服务端启动、强制加载放置方块/生成实体跨重启读回、全程 0 个 `.mca`、玩家数据与 `dbverify PASS` 全部通过。
+
+- **0.3.19 / R65 C2ME 修复验证**：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值；七版 vanilla Mixin 145/146 项 0 失败、7 探针 198 断言 0 失败、无 C2ME 与同装 C2ME 服务端矩阵 7 版全部通过（0 `.mca`、跨重启读回、dbverify PASS）、staged 探针 11/11。
 
 ## 已知限制
 

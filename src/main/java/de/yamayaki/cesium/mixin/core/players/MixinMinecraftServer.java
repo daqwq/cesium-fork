@@ -1,5 +1,7 @@
 package de.yamayaki.cesium.mixin.core.players;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import de.yamayaki.cesium.accessor.DatabaseSource;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import net.minecraft.server.MinecraftServer;
@@ -8,9 +10,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(MinecraftServer.class)
 public class MixinMinecraftServer {
@@ -20,35 +19,35 @@ public class MixinMinecraftServer {
     private PlayerList playerList;
 
     /**
-     * Closes the player database only AFTER {@code removeAllForShutdown()} returned.
+     * Closes the player database when {@code stopServer} returns, whether normally or through an exception.
      * <p>
-     * Since 26.4 the call in {@code stopServer} is {@code PlayerList.removeAllForShutdown()} (renamed from
-     * {@code removeAll()}); the old target name made Mixin fail to locate the injection point. It disconnects
-     * every player, and the disconnect path runs
-     * {@code PlayerList.remove -> save(player)}, which saves player data, statistics and advancements - all
-     * three land in this database. Closing before the call (the default {@code shift = BEFORE}) therefore
-     * dropped every write made by the disconnect path, silently: {@code stageChange} on a closed instance
-     * only fills {@code pending}, and no flush follows (the tick executor is already joined and nothing else
-     * touches the instance). The disconnect saves are staged synchronously inside the call, so
-     * closing right after it flushes them via {@code close()}'s final commit.
+     * Every player save path (player data, statistics, advancements) stages into this database. Closing right
+     * after the player-disconnect call ({@code removeAll()} in 26.1-26.3, {@code removeAllForShutdown()} in 26.4)
+     * missed two cases: a disconnect path that stages its save slightly later, and any failure before or inside
+     * that call, which skipped the injection completely and left the environment mapped with its staged writes
+     * uncommitted. Wrapping the whole method closes the database in a finally after every save triggered by the
+     * shutdown sequence has run; closing again is a no-op (LMDBInstance.close is idempotent).
      */
-    @Inject(
-            method = "stopServer",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/server/players/PlayerList;removeAllForShutdown()V",
-                    shift = At.Shift.AFTER
-            )
-    )
-    private void postSaveAllPlayerList(CallbackInfo ci) {
-        final LMDBInstance storage = ((DatabaseSource) this.playerList).cesium$getStorage();
+    @WrapMethod(method = "stopServer")
+    private void cesium$closePlayerStorage(final Operation<Void> original) {
+        try {
+            original.call();
+        } finally {
+            final PlayerList list = this.playerList;
 
-        storage.close();
+            if (list != null) {
+                final LMDBInstance storage = ((DatabaseSource) list).cesium$getStorage();
 
-        if (storage.closeFlushFailed()) {
-            // The disconnect saves made by removeAllForShutdown() could not be committed. Nothing can be done about it at
-            // this point, but the loss must not stay invisible.
-            LOGGER.error("Player data staged while disconnecting could not be committed; the last player saves of this session are lost");
+                if (storage != null) {
+                    storage.close();
+
+                    if (storage.closeFlushFailed()) {
+                        // The shutdown saves could not be committed. Nothing can be done about it at this point,
+                        // but the loss must not stay invisible.
+                        LOGGER.error("Player data staged while disconnecting could not be committed; the last player saves of this session are lost");
+                    }
+                }
+            }
         }
     }
 }

@@ -230,8 +230,9 @@ public class MixinMain {
         // check the server would start normally after an upgrade that changed nothing at all.
         // JOptSimple's has(String) resolves abbreviations (--forceUpgr) and single-dash long options
         // (-forceUpgrade) exactly like the parser did; comparing the raw String[] missed those spellings.
-        if (optionSet == null || levelAccess == null
-                || !optionSet.has("forceUpgrade") || !optionSet.has("recreateRegionFiles")) {
+        // Vanilla runs forceUpgrade when EITHER option is present (verified in Main.main bytecode), so
+        // --recreateRegionFiles alone is an upgrade run too and must get the same clear refusal on a Cesium world.
+        if (optionSet == null || levelAccess == null || !optionSet.has("recreateRegionFiles")) {
             return;
         }
 
@@ -273,7 +274,7 @@ public class MixinMain {
             failure = t;
         }
 
-        if (optionSet == null || !optionSet.has("forceUpgrade")) {
+        if (optionSet == null || (!optionSet.has("forceUpgrade") && !optionSet.has("recreateRegionFiles"))) {
             // Same exception Main.main would have caught: keep its existing logging and exit status.
             if (failure instanceof RuntimeException runtimeFailure) {
                 throw runtimeFailure;
@@ -286,9 +287,9 @@ public class MixinMain {
             throw new RuntimeException(failure);
         }
 
-        LOGGER.error("The world could not be opened for --forceUpgrade, so the upgrade did not run; refusing to "
-                + "report success. See the preceding error for the cause (for example an unwritable world directory, "
-                + "a locked session.lock or unreadable files).", failure);
+        LOGGER.error("The world could not be opened for the requested upgrade (--forceUpgrade/--recreateRegionFiles), "
+                + "so the upgrade did not run; refusing to report success. See the preceding error for the cause "
+                + "(for example an unwritable world directory, a locked session.lock or unreadable files).", failure);
 
         System.exit(1);
         throw new RuntimeException(failure); // Unreachable after a normal System.exit.

@@ -19,14 +19,13 @@
       "de.yamayaki.cesium.CesiumMod"
     ]
   },
-  "mixins": ["cesium.mixins.json"],
+  "mixins": ["cesium.mixins.json", "cesium-c2me.mixins.json"],
   "accessWidener": "cesium/${aw_file}",
   "depends": {
     "fabricloader": ">=${v_fabric}",
     "minecraft": "${v_minecraft}"
   },
   "breaks": {
-    "moonrise": "*",
-    "c2me": "*"
+    "moonrise": "*"
   }
 }

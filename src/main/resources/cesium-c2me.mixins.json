@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "de.yamayaki.cesium.mixin.compat.c2me",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "de.yamayaki.cesium.compat.C2MEMixinPlugin",
+  "mixins": [
+    "MixinC2MEStorageVanillaInterface"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

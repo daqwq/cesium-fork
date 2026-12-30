@@ -1,8 +1,8 @@
-# Cesium 0.3.17+26.4.1（Minecraft 26.4.1 / 26.4 / Fabric）发行说明
+# Cesium 0.3.18+26.4（Minecraft 26.4 / 26.4.1 / Fabric，26.4 初版）发行说明
 
-> 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.x 持续移植 + 修复版**：上游最新代码停在 1.21.x，没有 26.x 分支。本分支 `mc/26.4` 基于已完成的 26.3 / 26.2 持续移植修复版（0.3.17+26.3、0.3.17+26.2，60+ 轮审计、修复与实测）继续适配到 Minecraft 26.4 / 26.4.1（正式目标版本 26.4.1）。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.4 兼容包」。
+> 本发行版为上游 `CesiumMC/cesium-fabric` 的 **Minecraft 26.x 持续移植 + 修复版**：上游最新代码停在 1.21.x，没有 26.x 分支。本分支 `mc/26.4` 基于已完成的 26.3 / 26.2 持续移植修复版（0.3.17+26.3、0.3.17+26.2，60+ 轮审计、修复与实测）继续适配到 Minecraft 26.4 / 26.4.1。与上游 1.21.x 分支**无直接对应关系**，不是简单的「26.4 兼容包」。
 >
-> 26.4 初版 `0.3.17+26.4` 同时保留在交付目录 `26.4/`（与 `0.3.17+26.4.1` 源码逻辑一致；两版 jar 均同时兼容 Minecraft 26.4 与 26.4.1，推荐使用本目录的 `0.3.17+26.4.1`）。
+> **`0.3.18+26.4` 是 26.4 线初版构建，已保留**；目标版本 26.4.1 的最新版号构建 `0.3.17+26.4.1` 见交付目录 `26.4.1/`（源码逻辑与字节码一致，仅版号元数据更新）。两版 jar 均同时兼容 Minecraft 26.4 与 26.4.1，推荐使用 26.4.1 版号。
 
 ## 这是什么
 
@@ -17,11 +17,11 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 项目 | 要求 |
 |---|---|
-| Minecraft | **26.4.1 或 26.4**（同一个 jar 同时兼容两版） |
+| Minecraft | **26.4 或 26.4.1**（同一个 jar 同时兼容两版） |
 | Fabric Loader | **≥ 0.20.1** |
 | Java | **25** |
 | Fabric API | **不需要** |
-| 不兼容 | moonrise、c2me |
+| 不兼容 | moonrise（已兼容 C2ME-fabric） |
 
 客户端与专用服务器使用**同一个 jar**。安装 / 转换 / 切换配置前请先备份世界。
 
@@ -29,29 +29,29 @@ Cesium 把原版 Minecraft 的 **Anvil**（`region/`、`poi/`、`entities/` 下�
 
 | 文件 | 用途 | SHA-256 |
 |---|---|---|
-| `cesium-fabric-0.3.17+26.4.1.jar` | 安装到客户端或服务器 `mods/`（26.4.1 与 26.4 通用） | `f5ed69409842a0e936f16e58f26018bb8151565e1a53217f7427b587314645a1` |
-| `cesium-fabric-0.3.17+26.4.1-sources.jar` | 源码包，仅供查看代码 / 调试 | `28f4feab6d48225a57cf8f6023a45d4770d52ba127939a1d1da4c8d6610be85d` |
-| `cesium-fabric-0.3.17+26.4.1-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
+| `cesium-fabric-0.3.18+26.4.jar` | 安装到客户端或服务器 `mods/`（26.4 与 26.4.1 通用） | `0a245e10e3fbd25b234f4744464a6fdafad48add10f829b0880ff0209ca2b5cc` |
+| `cesium-fabric-0.3.18+26.4-sources.jar` | 源码包，仅供查看代码 / 调试 | `c08a935ae553d86c34396eace6d7d981cafa55d8074ce3d2a442078769bd069c` |
+| `cesium-fabric-0.3.18+26.4-release.zip` | 一键发布包（含 jar、源码包、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG、SHA256SUMS） | 见 `SHA256SUMS.txt` |
 
 校验方式：
 ```
 sha256sum -c SHA256SUMS.txt
 ```
-Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.4.1.jar SHA256` 对照上表。
+Windows 可用 `certutil -hashfile cesium-fabric-0.3.18+26.4.jar SHA256` 对照上表。
 
 ## 安装
 
 1. 先安装 Fabric Loader 0.20.1+ 与 Java 25。
-2. 把 `cesium-fabric-0.3.17+26.4.1.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
+2. 把 `cesium-fabric-0.3.18+26.4.jar` 放进客户端 `.minecraft/mods/` 或服务器 `mods/`。
 3. 首次启动自动生成 `config/cesium.json`（默认即可，不需要调）。
 4. **把已有世界转成 Cesium**：
    - 单人：世界列表 → 选中世界 →「编辑」→「Cesium 维护」→「Anvil → Cesium」；
    - 专用服务器：默认 `auto_convert=true` 会在启动时自动转换（日志会显示转换进度和 `World conversion finished successfully`）。
-5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+5. 详细步骤、拒绝提示处理、导出回原版、卸载、切换压缩格式等，见交付根目录的 **`USAGE.md`**（26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 
 ## 26.4 / 26.4.1 适配内容（本版）
 
-- **适配 Minecraft 26.4.1 / 26.4**：正式目标版本 26.4.1；同一个 jar 同时兼容 26.4.1 与 26.4（两版目标类字节码签名一致，编译基于 26.4.1，依赖范围 `>=26.4 <26.5`）。
+- **适配 Minecraft 26.4 / 26.4.1**：同一个 jar 同时兼容 26.4 与 26.4.1（两版目标类字节码签名一致，编译基于 26.4.1，依赖范围 `>=26.4 <26.5`）。
 - 修复 26.4 相对 26.3 的接口变化：
   - F3 调试屏改为 `DebugScreenEntry` / `DebugGroup` 新体系（旧 `extractLines` 移除）：改为注入 `extractRenderState` 并前置到 `leftPriority`，Cesium 统计仍在左列顶部；
   - `ServerLevel` 构造器参数变化（去掉末尾 `long`/`boolean`）；
@@ -64,7 +64,7 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.4.1.jar SHA256` 对�
 
 ## 继承自 26.3 / 26.2 线的最新亮点（0.3.17）
 
-- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
+- 新增面向使用者的 **使用说明 `USAGE.md`**（分客户端 / 服务端；现为交付根目录的统一说明，26.1 / 26.1.1 / 26.1.2 / 26.2 / 26.3 / 26.4 / 26.4.1 共用）。
 - 转换性能：`AnvilData` 按区域文件缓存「存在性 + 大小」探测（100k 区块 Anvil → Cesium 回导从约 25 s 降到约 8.5 s）。
 - 专用服务器拒开改为启动前预检、清楚的一行原因 + 处理办法、退出码 1；压缩失败不把出错单元算作完成。
 - 转换 flush 节奏从每 16 条改为每 16,384 条落盘一次（修复百万区块转换在 HDD 上耗时数小时的问题）。
@@ -77,6 +77,12 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.4.1.jar SHA256` 对�
 - 转换取消 / 失败会留下 `.converting` 标记，世界不会以半成品启动；重跑可续上。
 - 损坏记录的原始字节会被隔离到 `<库>.corrupt/`，不会直接丢弃。
 
+## 本版更新（0.3.18，R64：C2ME-fabric 兼容 + 版本号升级）
+
+- **版本号升级**：`0.3.18+26.4` → `0.3.18+26.4`；Minecraft 目标与数据格式不变，jar/sources/release.zip 文件名同步更新。
+- **兼容 C2ME-fabric**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json`（`C2MEMixinPlugin` 仅在检测到 C2ME 时启用），在 C2ME chunk-IO rewrite 接管 `IOWorker` 时把 `store`/`loadAsync`/`scanChunk`/`setRawChunkData`/`synchronize` 路由到 Cesium LMDB，并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
+- **验证**：vanilla Mixin 静态核对 0 失败；7 个无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装 C2ME 对应版本构建均通过服务端方块/实体跨重启持久化（0 个 `.mca`）与 `dbverify PASS`。
+
 ## 验证
 
 本发行版在最终 jar 上跑过：
@@ -84,6 +90,8 @@ Windows 可用 `certutil -hashfile cesium-fabric-0.3.17+26.4.1.jar SHA256` 对�
 - 7 个无头回归探针：**198 项断言 0 失败**。
 - 专用服务器端到端 9 场景：**32/32 通过**（26.4.1 官方服务端）；26.4 官方服务端实机兼容（auto_convert 转换后启动完成，`dbverify` PASS）。
 - 26.4.1 真客户端 GUI：标题页、世界列表（26.4.1）、进入 26.4 Cesium 世界、F3 新调试屏 Cesium 统计、编辑世界「Cesium 维护」、GUI 维护任务转换、拒开页、26.3 世界升级打开、`players.db` 保存、`dbverify` PASS。
+
+- **0.3.18 / R64 C2ME-fabric 兼容验证**：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言 0 失败（适用脚本）；无 C2ME 与同装对应版本 C2ME-fabric 服务端启动、强制加载放置方块/生成实体跨重启读回、全程 0 个 `.mca`、玩家数据与 `dbverify PASS` 全部通过。
 
 ## 已知限制
 

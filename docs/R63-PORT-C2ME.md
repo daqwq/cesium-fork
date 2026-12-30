@@ -121,8 +121,8 @@
   - 26.1.1：jar `dad0edd0985db39ce1485dfca82898a007c2e9dfa4ea6a137243a62c064cbf8b`；sources `7980ad71e521719c75a182afd0d7c87b7dd180bafd21940115aecb378a160d89`；release.zip `6a4065f6aff5c1d7d8bc66ee05cfff1b2f0c64ad3f8be09036830fc23d48acd7`；SHA256SUMS `bf2bf21653153465850601891ed3c771fc299209168ab0d4beb714243facdbbc`
   - 26.1：jar `7bb64ece5941eb147455c62d8444cfab9a5a485456daef9f4ec9181a081ede6e`；sources `7b05959a229f7560481c44775ba5678d76b6c0a8c26b5af0f2186c397f795eb1`；release.zip `0b8a0e6583c343514b731422b6879c7cf84042fde8e54010af6a3ee0f617a9df`；SHA256SUMS `28dd80d561781338c7cfc42bd88b29666eccc065696ecfc8f7ada5ca83291daf`
 - 根文档（七版本，仅 26.1 标注 C2ME 已兼容，其余版本仍声明不兼容）：
-  `USAGE.md`（`d7c047c2c7af90e08d4bd744f55fbb8a98cb17a53f31273e55bbc7bd5fb0910c`）、`README.md`（`64930261554dacedc8ef2181350f827f606965128c508dc5b672d7b801c7abc4`）、`PUBLISHING.md`（`bf3999cdc0917da06af56380d76c6fb4d8db0e36948463b2dce804f81515cb7f`）、
-  `MOD-DESCRIPTION.md` 自动生成 132 行（`60c9086864f285acbd88a2c2c29f15356a859700bb5c3bdfdca4eb3bd04a1f84`）；七版目录除 26.1 外其余 jar 未变（仅 zip/sums 因 USAGE 重打而更新）。
+  `USAGE.md`（`43972478dcb28a8bd9d29261214d5c816d8c58c9b14bb9b19786bc2a54ca42d4`）、`README.md`（`5ab1c74f9c6afa72af8ad35afb14c19f8eef4403cd5983b0cc2bee3391f50dc8`）、`PUBLISHING.md`（`bf3999cdc0917da06af56380d76c6fb4d8db0e36948463b2dce804f81515cb7f`）、
+  `MOD-DESCRIPTION.md` 自动生成 132 行（`8200cdfee8b33d16363b1b69b241701832e80166a6df41953395da1b2ca34480`）；七版目录除 26.1 外其余 jar 未变（仅 zip/sums 因 USAGE 重打而更新）。
 - GitHub 自动发布：更新 `mc/26.1` 分支到新提交 `1302638`，更新标签/Release `0.3.17+26.1` 及 4 个附件，
   刷新 `main` 的 README/USAGE/CHANGELOG/docs（含 `R63-PORT-C2ME.md`，不上传 `MOD-DESCRIPTION.md`）。
 

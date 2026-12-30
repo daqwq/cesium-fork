@@ -45,6 +45,7 @@ public class DatabaseConvert extends AbstractTask {
     private static final int FLUSH_BATCH_RECORDS = 16_384;
 
     private final Task task;
+    private final IWorldStorage.ConversionContext conversionContext = new IWorldStorage.ConversionContext();
 
     public DatabaseConvert(final Task task, final WorldInfo worldInfo) {
         super("Convert", worldInfo);
@@ -60,11 +61,21 @@ public class DatabaseConvert extends AbstractTask {
 
     @Override
     protected void runOnPlayerData(final Path storagePath) {
+        IWorldStorage.enterContext(this.conversionContext);
+
+        try {
+            this.runOnPlayerDataWithContext(storagePath);
+        } finally {
+            IWorldStorage.exitContext();
+        }
+    }
+
+    private void runOnPlayerDataWithContext(final Path storagePath) {
         // The H1 guard runs first: it must see the whole world (every dimension plus the player
         // database) before a single record is copied or deleted.
         this.guardAgainstEmptyCesiumSource(this.dimensionPaths(), storagePath);
 
-        final long skippedBefore = IWorldStorage.SKIPPED_SOURCE_RECORDS.get();
+        final long skippedBefore = this.conversionContext.skippedRecords();
         final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("players"));
         final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
         final boolean markerExistedBefore = Files.exists(markerFile);
@@ -135,7 +146,17 @@ public class DatabaseConvert extends AbstractTask {
 
     @Override
     protected void runOnDimension(final Path storagePath) {
-        final long skippedBefore = IWorldStorage.SKIPPED_SOURCE_RECORDS.get();
+        IWorldStorage.enterContext(this.conversionContext);
+
+        try {
+            this.runOnDimensionWithContext(storagePath);
+        } finally {
+            IWorldStorage.exitContext();
+        }
+    }
+
+    private void runOnDimensionWithContext(final Path storagePath) {
+        final long skippedBefore = this.conversionContext.skippedRecords();
         final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("chunks"));
         final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
         // Snapshot BEFORE markConversionStarted writes a fresh marker, otherwise a marker we just created
@@ -298,7 +319,7 @@ public class DatabaseConvert extends AbstractTask {
      * Logging it alone meant a conversion that left records behind still presented itself as a clean success.
      */
     private void reportSkippedRecords(final long before, final String kind) {
-        final long skipped = IWorldStorage.SKIPPED_SOURCE_RECORDS.get() - before;
+        final long skipped = this.conversionContext.skippedRecords() - before;
 
         if (skipped <= 0) {
             return;
@@ -391,23 +412,27 @@ public class DatabaseConvert extends AbstractTask {
         }
 
         final Path manifest = skippedManifest(dbFile);
+        final Map<String, Set<Object>> merged = new LinkedHashMap<>();
+
+        if (!completed) {
+            // A cancelled or failed run saw only part of the world: keep the entries from earlier runs too.
+            // A damaged existing manifest fails the conversion (readSkippedManifest throws) instead of being
+            // replaced by a partial list that would silently drop protection entries.
+            merged.putAll(readSkippedManifest(manifest));
+        }
+
+        for (final Map.Entry<String, Set<Object>> entry : newlySkipped.entrySet()) {
+            merged.computeIfAbsent(entry.getKey(), k -> new LinkedHashSet<>()).addAll(entry.getValue());
+        }
 
         try {
-            final Map<String, Set<Object>> merged = new LinkedHashMap<>();
-
-            if (!completed) {
-                // A cancelled or failed run saw only part of the world: keep the entries from earlier runs too.
-                merged.putAll(readSkippedManifest(manifest));
-            }
-
-            for (final Map.Entry<String, Set<Object>> entry : newlySkipped.entrySet()) {
-                merged.computeIfAbsent(entry.getKey(), k -> new LinkedHashSet<>()).addAll(entry.getValue());
-            }
-
             writeSkippedManifest(manifest, merged);
-        } catch (final Exception e) {
-            LOGGER.warn("Could not update the skipped-record manifest {}; a later Cesium -> Anvil export may "
-                    + "delete unreadable Anvil records that this conversion skipped", manifest, e);
+        } catch (final IOException | RuntimeException failure) {
+            LOGGER.error("Could not update the skipped-record manifest {}; refusing to report the conversion as "
+                    + "finished without it (a later Cesium -> Anvil export could delete unreadable Anvil records "
+                    + "that this conversion skipped)", manifest, failure);
+            throw new IllegalStateException("Could not update the skipped-record manifest " + manifest
+                    + "; the conversion was not fully recorded", failure);
         }
     }
 
@@ -419,7 +444,13 @@ public class DatabaseConvert extends AbstractTask {
         }
 
         try {
-            for (final String raw : Files.readAllLines(manifest, StandardCharsets.UTF_8)) {
+            final List<String> lines = Files.readAllLines(manifest, StandardCharsets.UTF_8);
+
+            if (lines.isEmpty() && Files.size(manifest) == 0L) {
+                throw new IOException("the skipped-record manifest is empty (truncated write?)");
+            }
+
+            for (final String raw : lines) {
                 final String line = raw.trim();
 
                 if (line.isEmpty() || line.startsWith("#")) {
@@ -459,9 +490,12 @@ public class DatabaseConvert extends AbstractTask {
                 out.computeIfAbsent(kind, k -> new LinkedHashSet<>()).add(key);
             }
         } catch (final Exception e) {
-            LOGGER.warn("Could not read the skipped-record manifest {}; the Anvil records it listed may be "
-                    + "removed by this export", manifest, e);
-            return new LinkedHashMap<>();
+            // Fail closed: returning an empty list here let a MIRROR export delete exactly the unreadable Anvil
+            // records the manifest exists to protect (the malformed single line case above stays tolerated).
+            LOGGER.error("Could not read the skipped-record manifest {}; refusing to continue because a MIRROR "
+                    + "export could delete the Anvil records it protects", manifest, e);
+            throw new IllegalStateException("Could not read the skipped-record manifest " + manifest
+                    + "; refusing to continue without its protection list", e);
         }
 
         return out;
@@ -592,9 +626,19 @@ public class DatabaseConvert extends AbstractTask {
     }
 
     private <Type> CompletableFuture<Void> copyBetween(final Type key, final IWorldStorage<Type> source, final IWorldStorage<Type> target) {
+        final IWorldStorage.ConversionContext context = this.conversionContext;
+
         return CompletableFuture.runAsync(() -> {
-            LOGGER.debug("Copying {} from {} to {}", key, source, target);
-            source.copyTo(key, target, this.copyMode());
+            // The copy worker threads come from the shared background executor: install this task's context so
+            // skipped-record counting and mirror protection stay task-local even with concurrent conversions.
+            IWorldStorage.enterContext(context);
+
+            try {
+                LOGGER.debug("Copying {} from {} to {}", key, source, target);
+                source.copyTo(key, target, this.copyMode());
+            } finally {
+                IWorldStorage.exitContext();
+            }
         }, MCHelper.executorPool())
                 // The progress bar counts completed copies, not dispatches; the counter is also what the
                 // percentage display is built on. A failure is rethrown by `whenComplete`, so the batch join

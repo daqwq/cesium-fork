@@ -155,7 +155,14 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
             return null;
         }
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes))) {
-            return NbtIo.read(input, NbtAccounter.unlimitedHeap());
+            final CompoundTag tag = NbtIo.read(input, NbtAccounter.unlimitedHeap());
+
+            if (input.available() != 0) {
+                throw new IOException("Raw chunk data at " + pos + " has " + input.available()
+                        + " trailing byte(s) after its NBT tag; refusing to accept a truncated value");
+            }
+
+            return tag;
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to decode raw chunk data at " + pos, e);
         }

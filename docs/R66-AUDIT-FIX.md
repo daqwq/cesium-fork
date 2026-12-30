@@ -122,3 +122,4 @@
 - 根文档：`USAGE.md` `43972478dcb28a8bd9d29261214d5c816d8c58c9b14bb9b19786bc2a54ca42d4`、`README.md` `5ab1c74f9c6afa72af8ad35afb14c19f8eef4403cd5983b0cc2bee3391f50dc8`；**冻结保留**的 `PUBLISHING.md` `bf3999cdc0917da06af56380d76c6fb4d8db0e36948463b2dce804f81515cb7f`；
   `MOD-DESCRIPTION.md` 132 行 `8200cdfee8b33d16363b1b69b241701832e80166a6df41953395da1b2ca34480`。
 - 所有 PUBLISHING.md 内容未变，仍作为文件列入各目录 `SHA256SUMS.txt`（SHA256SUMS 本身因新 jar/文档而更新，不影响 PUBLISHING.md 文件内容）。
+- **GitHub 发布验证（2026-12-30）**：GitHub API 确认共 **28 个 Release**（历史 0.3.17 / 0.3.18 / 0.3.19 共 21 个全部保留，新建 7 个 `0.3.20` 各 4 附件）；0.3.20 的 28 个附件 `digest`(sha256) 与本地文件全部一致；7 个分支 HEAD 与本地发布仓一致；7 个 `0.3.20` 标签指向正确提交；`main` 含 README/USAGE/CHANGELOG 与 `docs/R66-AUDIT-FIX.md`；`MOD-DESCRIPTION.md` 为 404（`e2e/r66/verify-github.log`）。

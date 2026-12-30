@@ -31,8 +31,8 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
 
     @Mutable @Shadow @Final private RegionFileStorage storage;
 
-    @Unique private LMDBInstance database;
-    @Unique private DatabaseSpec<ChunkPos, CompoundTag> databaseSpec;
+    @Unique private volatile LMDBInstance database;
+    @Unique private volatile DatabaseSpec<ChunkPos, CompoundTag> databaseSpec;
     /** One warning per IOWorker for reads that arrive after the environment was dismantled. */
     @Unique private boolean cesium$loggedClosedRead;
     //? >= 1.21.1 {
@@ -67,7 +67,7 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     )
     private CompoundTag cesium$read(RegionFileStorage instance, ChunkPos chunkPos) throws IOException {
         if (instance == null) {
-            if (this.database == null || this.database.closed()) {
+            if (this.database == null || this.databaseSpec == null || this.database.closed()) {
                 // A queued read can still run after an abnormal shutdown path closed the database (for example
                 // when ServerLevel.close() throws before it drains this IOWorker). Asking the dismantled
                 // environment would raise AlreadyClosedException on the IO thread; vanilla reads "no data".
@@ -104,7 +104,7 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     )
     private void cesium$scanChunk(RegionFileStorage instance, ChunkPos chunkPos, StreamTagVisitor streamTagVisitor) throws IOException {
         if (instance == null) {
-            if (this.database == null || this.database.closed()) {
+            if (this.database == null || this.databaseSpec == null || this.database.closed()) {
                 this.cesium$logClosedRead(chunkPos);
 
                 return;

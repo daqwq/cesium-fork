@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSetter;
 import de.yamayaki.cesium.accessor.DatabaseSource;
+import de.yamayaki.cesium.accessor.PlayerStatsAccess;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.server.MinecraftServer;
@@ -28,6 +29,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.nio.file.Path;
+import java.util.UUID;
 
 @Mixin(PlayerList.class)
 public class MixinPlayerList implements DatabaseSource {
@@ -75,7 +77,12 @@ public class MixinPlayerList implements DatabaseSource {
     private Object setStatsStorage(java.util.Map instance, Object key, java.util.function.Function function) {
         final Object serverStatsCounter = instance.computeIfAbsent(key, function);
 
-        ((DatabaseSetter) serverStatsCounter).cesium$setStorage(this.database);
+        if (serverStatsCounter instanceof PlayerStatsAccess playerStats && key instanceof UUID playerUuid) {
+            playerStats.cesium$setStorage(this.database, playerUuid);
+        } else {
+            ((DatabaseSetter) serverStatsCounter).cesium$setStorage(this.database);
+        }
+
         return serverStatsCounter;
     }
 

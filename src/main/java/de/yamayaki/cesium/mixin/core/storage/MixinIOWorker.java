@@ -157,17 +157,23 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     )
     private void cesium$write(RegionFileStorage instance, ChunkPos chunkPos, CompoundTag compoundTag) throws IOException {
         if (instance == null) {
-            if (this.database == null || this.database.closed()) {
-                // A write after the database was closed can not be stored anywhere; say so instead of letting
-                // it vanish into a pending map that nothing will ever flush.
-                LOGGER.error("Dropping a write for {} in '{}': the database is already closed", chunkPos, this.databaseSpec.name());
+            if (this.database == null || this.databaseSpec == null || this.database.closed()) {
+                // A write after the database was closed can not be stored anywhere. Throwing lets runStore fail
+                // the pending store future instead of reporting success for a write that was dropped.
+                LOGGER.error("Dropping a write for {} in '{}': the database is already closed", chunkPos,
+                        this.databaseSpec != null ? this.databaseSpec.name() : "?");
 
-                return;
+                throw new IOException("Database is closed; chunk write for " + chunkPos + " was not stored");
             }
 
-            this.database
-                    .getDatabase(this.databaseSpec)
-                    .stageChange(chunkPos, compoundTag);
+            if (!this.database.getDatabase(this.databaseSpec).tryStageChange(chunkPos, compoundTag)) {
+                // Sealed by close() between the closed check and staging: report the rejected write through
+                // the store future (runStore logs and completes it exceptionally) instead of a false success.
+                LOGGER.error("Dropping a write for {} in '{}': the database is shutting down", chunkPos,
+                        this.databaseSpec.name());
+
+                throw new IOException("Database is shutting down; chunk write for " + chunkPos + " was rejected");
+            }
         } else {
             instance.write(chunkPos, compoundTag);
         }
@@ -189,23 +195,33 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     }
 
     public void cesium$flush() {
-        this.database.flushChanges();
+        if (this.database != null) {
+            this.database.flushChanges();
+        }
     }
 
     public void cesium$close() {
-        this.database.close();
+        if (this.database != null) {
+            this.database.close();
+        }
     }
 
     @Override
     public void cesium$setStorage(LMDBInstance dbInstance) {
         this.database = dbInstance;
 
-        try {
-            if (this.storage != null) {
-                this.storage.close();
+        final RegionFileStorage oldStorage = this.storage;
+
+        if (oldStorage != null) {
+            try {
+                oldStorage.close();
+            } catch (final IOException closeFailure) {
+                LOGGER.warn("Failed to close the legacy RegionFileStorage while attaching Cesium; continuing with LMDB", closeFailure);
+            } finally {
+                // Must be cleared even when close() throws: a non-null storage makes every redirect take the
+                // vanilla path and bypass the LMDB database (split-brain writes to stale Anvil files).
                 this.storage = null;
             }
-        } catch (IOException ignored) {
         }
 
         this.cesium$detachC2MEBackendIfReady();

@@ -25,8 +25,12 @@ import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -815,27 +819,32 @@ public class CesiumMod implements ModInitializer {
      * files. Used by the normal-open guard so an unconverted world is refused instead of silently starting empty.
      */
     private static boolean hasVanillaAnvilData(final Path dbBasePath, final String dbName) {
-        final Path markerDirectory;
-        final String extension;
-
+        // Every sub-store can hold vanilla data on its own: a dimension can have entities/ or poi/ region files
+        // while region/ is absent or empty, and a player can have statistics/advancements JSON without a
+        // data/<uuid>.dat. Looking only at region/*.mca or data/*.dat let the normal-open guard treat such a
+        // world as fresh and create an empty Cesium database that hides the remaining vanilla records.
         if ("chunks".equals(dbName)) {
-            markerDirectory = dbBasePath.resolve("region");
-            extension = ".mca";
-        } else {
-            markerDirectory = dbBasePath.resolve("data");
-            extension = ".dat";
+            return hasFileWithExtension(dbBasePath.resolve("region"), ".mca")
+                    || hasFileWithExtension(dbBasePath.resolve("poi"), ".mca")
+                    || hasFileWithExtension(dbBasePath.resolve("entities"), ".mca");
         }
 
-        if (!Files.isDirectory(markerDirectory)) {
+        return hasFileWithExtension(dbBasePath.resolve("data"), ".dat")
+                || hasFileWithExtension(dbBasePath.resolve("stats"), ".json")
+                || hasFileWithExtension(dbBasePath.resolve("advancements"), ".json");
+    }
+
+    private static boolean hasFileWithExtension(final Path directory, final String extension) {
+        if (!Files.isDirectory(directory)) {
             return false;
         }
 
-        try (final var files = Files.list(markerDirectory)) {
+        try (final var files = Files.list(directory)) {
             return files.anyMatch(file -> file.getFileName().toString().endsWith(extension));
         } catch (final IOException e) {
-            // When the directory cannot be read we cannot prove the world is unconverted; opening (and creating
+            // When the directory cannot be read we cannot prove the store is unconverted; opening (and creating
             // the database) stays allowed rather than breaking a world we do not understand.
-            LOGGER.warn("Could not inspect {} for vanilla data; continuing with a fresh database", markerDirectory, e);
+            LOGGER.warn("Could not inspect {} for vanilla data; continuing with a fresh database", directory, e);
 
             return false;
         }
@@ -862,7 +871,13 @@ public class CesiumMod implements ModInitializer {
         final Path root = MaintenanceGuard.canonical(worldRoot);
 
         for (final Map.Entry<Path, LMDBInstance> entry : OPEN_DATABASES.entrySet()) {
-            if (!entry.getValue().closed() && MaintenanceGuard.canonical(entry.getKey()).startsWith(root)) {
+            final LMDBInstance instance = entry.getValue();
+
+            // A half-closed instance (teardown claimed, final commit / env.close still running, or teardown
+            // failed) still owns the file: its native environment may still be mapped and committing. Treat it as
+            // open until teardownComplete() proves the mapping is gone; otherwise a maintenance task could open a
+            // second MDB_NOLOCK environment on the same file while the first one is still flushing.
+            if (!instance.teardownComplete() && MaintenanceGuard.canonical(entry.getKey()).startsWith(root)) {
                 return true;
             }
         }
@@ -983,7 +998,31 @@ public class CesiumMod implements ModInitializer {
                 Files.createDirectories(parent);
             }
 
-            Files.writeString(marker, "conversion in progress\n");
+            // The marker is the only proof that a target database is a partial conversion. LMDB commits are
+            // fsync-durable, so the marker must reach stable storage before the first commit too: a plain write
+            // can still sit in the OS cache when the process is killed or the machine loses power, which would
+            // leave committed-but-incomplete records looking like a finished conversion.
+            final byte[] payload = "conversion in progress\n".getBytes(StandardCharsets.UTF_8);
+
+            try (final FileChannel channel = FileChannel.open(marker,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                final ByteBuffer buffer = ByteBuffer.wrap(payload);
+
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+
+                channel.force(true);
+            }
+
+            if (parent != null) {
+                // Best effort directory-entry durability (POSIX); Windows cannot open a directory channel.
+                try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                    directory.force(true);
+                } catch (final IOException | UnsupportedOperationException ignored) {
+                    // The file contents themselves are already forced; a leftover marker is fail-safe anyway.
+                }
+            }
         } catch (final IOException failure) {
             throw new RuntimeException("Could not create the conversion marker " + marker
                     + "; refusing to convert without it (the open guard could not prove the result is complete)",

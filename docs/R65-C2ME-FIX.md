@@ -64,6 +64,7 @@
   （`e2e/r65/staged-probe.log`）：未暂存返回 staged=false；暂存值在 flush 前可见且可被 `scanStaged` 处理；
   flush 前已提交值仍为空、flush 后可见且 staged 清除；暂存删除与缺失可区分、scan 处理删除且 flush 前旧值仍在、
   flush 后删除生效。
+- 26.1 补充回归（0.3.19）：官方服务端 9 场景无 C2ME **32/32**（`e2e/r65/server-26.1-no-c2me.log`，`R62_SERVER_ALL_OK`）与同装 C2ME **32/32**（`e2e/r65/server-26.1-c2me.log`，`R63_C2ME_SERVER_ALL_OK`）；不执行 `save-all` 直接 `stop` 的关闭刷盘测试通过（`e2e/r65/run_close_flush_test.py`，`close-flush-26.1.log`：setblock/summon 关服后重启读回、0 `.mca`、dbverify PASS）。
 - 说明：true 客户端 GUI 的既有验证仍为 R57–R63 证据（R65 未重跑 GUI）；本轮以七版服务端矩阵、探针、
   Mixin/描述符静态审计与 staged 探针覆盖本次修复。
 

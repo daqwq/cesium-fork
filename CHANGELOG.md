@@ -1,21 +1,25 @@
 # Changelog（Cesium 26.4 / 26.4.1 移植修复版）
 
-## 0.3.19+26.4.1（2026-12-30，R65）
+## 0.3.20+26.4（2026-12-30，R66）
 
-- 版本号由 `0.3.18+26.4.1` 更新为 `0.3.19+26.4.1`（内容更新自动升版）。
+- 版本号由 `0.3.19+26.4` 更新为 `0.3.20+26.4`（内容更新自动升版）。
+- ① Cesium → Anvil 导出现在拒绝带 `.converting` 未完成转换标记的 Cesium 源库，避免把未转换完整的子集镜像到原版文件并删去尚未导入的数据；② 普通（无 C2ME）`IOWorker` 区块/POI/实体与玩家背包/统计/进度的 `getValue`/`scan` 读取也会先返回待提交 staged 数据，避免异步提交滞后时回档；③ LMDB map 扩容改为几何增长（至少 +max(resizeStep, 25% map, 4MiB)），修复压缩后小 map 单大批次撞 64 步扩容上限失败；④ C2ME 同装写入改为按区块位置的独立 FIFO 队列，慢序列化 future 不再阻塞同 worker 其它区块，`setRawChunkData(Future)` 不再 `.join()` 阻塞，关闭时封闭新写入并排空全部位置队列再刷盘，已拒绝写入以异常 future 报告而非假成功，`loadAsync` 回调不再在写链线程内联执行；⑤ `C2MEMixinPlugin` 只要求 `c2me-rewrites-chunkio`（不强制外层聚合包 `c2me` id），独立子模块安装同样受保护；⑥ 路径 canonical 解析最近存在祖先以消除未创建子目录的别名双键，`SerializingCursor` 跨线程 close 直接拒绝防读锁泄漏，`Cesium-Async-Save` 线程改为 daemon 防异常关服时 JVM 不退。
+
+## 0.3.19+26.4（2026-12-30，R65）
+
+- 版本号由 `0.3.18+26.4` 更新为 `0.3.19+26.4`（内容更新自动升版）。
 - C2ME 兼容层：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值。② 关闭 `C2MEStorageVanillaInterface` 时先排空 Cesium 写入链并 `flushChanges()`，避免 C2ME 自身 close 不等待队列导致关服丢最后写入。③ C2ME 原版后端只在 database 与 spec 均挂载后才关闭，避免挂载窗口落到已关闭后端。
 - 验证：vanilla Mixin 145/146 项 0 失败；7 探针 198 断言 0 失败；无 C2ME 与同装 C2ME 服务端矩阵 7 版全过（0 `.mca`、跨重启读回、dbverify PASS）；staged 探针 11/11。
 
-## 0.3.18+26.4.1（2026-12-30，R64）
+## 0.3.18+26.4（2026-12-30，R64）
 
-- 版本号由 `0.3.17+26.4.1` 更新为 `0.3.18+26.4.1`（内容更新自动升版）。
+- 版本号由 `0.3.17+26.4` 更新为 `0.3.18+26.4`（内容更新自动升版）。
 - **C2ME-fabric 兼容**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json` / `C2MEMixinPlugin`，C2ME chunk-IO rewrite 接管 `IOWorker` 时读写仍路由到 Cesium LMDB 并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
 - 验证：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言（适用脚本）；无 C2ME 与同装 C2ME 服务端方块/实体跨重启持久化、0 `.mca`、dbverify PASS。
 
-## 0.3.17+26.4.1（2026-12-29，R58）
+## 0.3.17+26.4（2026-12-29，R58，初版）
 
-- 正式目标版本为 **Minecraft 26.4.1**（编译目标 26.4.1，`fabric.mod.json` 依赖 `minecraft >=26.4 <26.5`）；**同一个 jar 同时兼容 Minecraft 26.4 与 26.4.1**，两版均已实机验证。
-- 适配 Minecraft 26.4 / 26.4.1（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API）。
+- 适配 Minecraft 26.4 / 26.4.1（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API；**同一个 jar 同时兼容 26.4 与 26.4.1**，两版目标类字节码签名一致）。
 - 26.4 接口变化修复：
   - F3 调试屏改为 DebugScreenEntry / DebugGroup 新体系（旧 `extractLines` 已不存在）：改为在 `DebugScreenOverlay.extractRenderState` 中向左侧优先组 `leftPriority`（`DebugGroupContents`）前置 Cesium 统计行（MixinExtras `@Local`），仍显示在左列顶部。
   - `ServerLevel` 构造器去掉了末尾的 `long`/`boolean` 参数；`MixinServerLevel` 的 `@Inject` 处理器签名同步更新。
@@ -24,6 +28,7 @@
   - `Screen.extractRenderState` 改为单参 `(GuiGraphicsExtractor)`（`CesiumTasksScreen` / `CesiumWorkScreen` 同步）；`AbstractWidget.visible` 变为 protected（改用 `setVisible()`）。
 - 构建：Fabric Loom 升级到 1.20.2（旧 1.20.0-alpha.31 无法解析 26.4 的 `*-mojang` 库版本）；编译目标 Minecraft 26.4.1，`fabric.mod.json` 依赖声明 `minecraft >=26.4 <26.5`。
 - 验证：Mixin 静态核对 146 项 0 失败（26.4.1 与 26.4 两份字节码）；7 个无头探针 198 断言 0 失败；26.4.1 官方服务端 9 场景 32/32；26.4 官方服务端实机兼容（auto_convert、启动、dbverify PASS）；26.4.1 真客户端 GUI 验证通过（26.4 世界进入、F3 新调试屏 Cesium 统计、编辑世界维护菜单、GUI 转换任务、中英文拒开页、26.3 世界升级打开、players.db 保存、dbverify PASS）。
+- 说明：本 `0.3.17+26.4` 为 26.4 线初版构建并保留；其版号更新版为 `26.4.1/` 目录的 `0.3.17+26.4.1`（源码逻辑与字节码一致，仅版号元数据更新并正式以 26.4.1 为目标）。
 
 ---
 

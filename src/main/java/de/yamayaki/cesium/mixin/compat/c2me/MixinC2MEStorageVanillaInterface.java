@@ -1,6 +1,5 @@
 package de.yamayaki.cesium.mixin.compat.c2me;
 
-import de.yamayaki.cesium.MCHelper;
 import de.yamayaki.cesium.accessor.C2MECompat;
 import de.yamayaki.cesium.accessor.IOWorkerDatabaseAccess;
 import de.yamayaki.cesium.common.DatabaseSpec;
@@ -22,16 +21,19 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
 /**
@@ -46,15 +48,11 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     private static final Logger CESIUM$LOGGER = LoggerFactory.getLogger("Cesium/C2ME");
 
     @Unique private boolean cesium$loggedClosedRead;
-    @Unique private CompletableFuture<Void> cesium$writeTail;
-    @Unique private boolean cesium$backendDetached;
-    /**
-     * Writes that were submitted but have not been staged into KVDatabase yet. Mirrors C2ME's per-worker
-     * cache so a read issued right after a store sees that write instead of the previous committed value.
-     * Entries are removed as soon as the write chain task stages the value; reads of staged values after
-     * that are served from KVDatabase's pending map. Bounded by the number of in-flight writes only.
-     */
-    @Unique private ConcurrentHashMap<ChunkPos, CompletableFuture<Optional<CompoundTag>>> cesium$inflightWrites;
+    @Unique private volatile boolean cesium$closedFlag;
+    @Unique private volatile boolean cesium$backendDetached;
+    /** Guarded by synchronized(this): per-chunk FIFO tails so writes to different positions never block each other. */
+    @Unique private Map<ChunkPos, CompletableFuture<Void>> cesium$keyTails;
+    @Unique private CompletableFuture<Void> cesium$closeFuture;
 
     @Unique
     private IOWorkerDatabaseAccess cesium$access() {
@@ -78,18 +76,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     }
 
     @Unique
-    private ConcurrentHashMap<ChunkPos, CompletableFuture<Optional<CompoundTag>>> cesium$inflight() {
-        ConcurrentHashMap<ChunkPos, CompletableFuture<Optional<CompoundTag>>> map = this.cesium$inflightWrites;
-        if (map == null) {
-            synchronized (this) {
-                map = this.cesium$inflightWrites;
-                if (map == null) {
-                    map = new ConcurrentHashMap<>();
-                    this.cesium$inflightWrites = map;
-                }
-            }
-        }
-        return map;
+    private <T> CompletableFuture<T> cesium$failedFuture(final Throwable t) {
+        final CompletableFuture<T> future = new CompletableFuture<>();
+        future.completeExceptionally(t);
+        return future;
     }
 
     @Unique
@@ -103,64 +93,60 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     }
 
     /**
-     * C2ME's backend is a per-worker FIFO thread; use an ordered future chain so chunk writes for the same
-     * worker are staged in submission order, while still keeping serialization/compression off the caller thread.
+     * Per-position FIFO write chain (like C2ME's cache/writeBacklog keyed by ChunkPos). A slow or pending raw
+     * serialization future only delays later writes to the SAME position, never unrelated chunks on this worker.
      */
     @Unique
-    private CompletableFuture<Void> cesium$enqueueWrite(final Runnable task) {
+    private CompletableFuture<Void> cesium$enqueueKeyWrite(final ChunkPos pos, final Supplier<CompletableFuture<CompoundTag>> producer) {
+        final Map<ChunkPos, CompletableFuture<Void>> map;
+        final CompletableFuture<Void> tail;
+
         synchronized (this) {
-            CompletableFuture<Void> previous = this.cesium$writeTail;
-            if (previous == null) {
-                previous = CompletableFuture.completedFuture(null);
+            if (this.cesium$closedFlag) {
+                return this.cesium$failedFuture(new RejectedExecutionException("C2ME storage worker is closing/closed"));
             }
-            final CompletableFuture<Void> next = previous.handle((v, t) -> null)
-                    .thenRunAsync(task, Thread::startVirtualThread);
-            this.cesium$writeTail = next.handle((v, t) -> null);
-            return next;
-        }
-    }
 
-    /**
-     * Enqueue a write that first produces the tag (possibly by waiting on a raw-data future) and then stages it.
-     * The returned read cache entry is visible immediately, so a read that races the write waits for this task
-     * and observes the new value, just like C2ME's backend cache.
-     */
-    @Unique
-    private CompletableFuture<Void> cesium$enqueueTrackedWrite(final ChunkPos pos, final Supplier<CompoundTag> producer) {
-        final CompletableFuture<Optional<CompoundTag>> inflight = new CompletableFuture<>();
-        this.cesium$inflight().put(pos, inflight);
-        try {
-            return this.cesium$enqueueWrite(() -> {
-                try {
-                    final CompoundTag tag = producer.get();
-                    this.cesium$stageTag(pos, tag);
-                    inflight.complete(Optional.ofNullable(tag));
-                } catch (final Throwable t) {
-                    inflight.completeExceptionally(t);
-                    throw t;
-                } finally {
-                    this.cesium$inflight().remove(pos, inflight);
-                }
-            });
-        } catch (final Throwable t) {
-            this.cesium$inflight().remove(pos, inflight);
-            inflight.completeExceptionally(t);
-            throw t;
+            if (this.cesium$keyTails == null) {
+                this.cesium$keyTails = new HashMap<>();
+            }
+
+            map = this.cesium$keyTails;
+            final CompletableFuture<Void> previous = map.get(pos);
+            final CompletableFuture<Void> barrier = previous == null
+                    ? CompletableFuture.completedFuture(null)
+                    : previous.handle((v, t) -> null);
+            final CompletableFuture<CompoundTag> valueStage = barrier.thenComposeAsync(ignored -> {
+                final CompletableFuture<CompoundTag> produced = producer.get();
+                return produced != null ? produced : CompletableFuture.completedFuture(null);
+            }, Thread::startVirtualThread);
+
+            tail = valueStage.thenApply(value -> (Void) null);
+            map.put(pos, tail);
         }
+
+        tail.whenComplete((v, t) -> {
+            synchronized (this) {
+                map.remove(pos, tail);
+            }
+        });
+
+        return tail;
     }
 
     @Unique
-    private void cesium$stageTag(final ChunkPos pos, final CompoundTag tag) {
+    private void cesium$stageTagChecked(final ChunkPos pos, final CompoundTag tag) {
         final LMDBInstance database = this.cesium$db();
         final DatabaseSpec<ChunkPos, CompoundTag> spec = this.cesium$spec();
-        if (database == null || spec == null) {
-            return;
+
+        if (database == null || spec == null || database.closed()) {
+            throw new IllegalStateException("Database is closed; write for " + pos + " was not stored");
         }
-        if (database.closed()) {
-            CESIUM$LOGGER.error("Dropping a write for {} in '{}': the database is already closed", pos, spec.name());
-            return;
+
+        final KVDatabase<ChunkPos, CompoundTag> kv = database.getDatabase(spec);
+
+        if (!kv.tryStageChange(pos, tag)) {
+            throw new IllegalStateException("Database is shutting down; write for " + pos + " in '" + spec.name() + "' was rejected");
         }
-        database.getDatabase(spec).stageChange(pos, tag);
     }
 
     @Unique
@@ -176,69 +162,60 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     }
 
     @Unique
-    private CompletableFuture<Optional<CompoundTag>> cesium$readVisible(final ChunkPos pos, final LMDBInstance database,
-                                                                         final DatabaseSpec<ChunkPos, CompoundTag> spec,
-                                                                         final CompletableFuture<Optional<CompoundTag>> result) {
-        if (database.closed()) {
-            this.cesium$logClosedRead(pos);
-            result.complete(Optional.empty());
-            return result;
-        }
-        CompletableFuture.runAsync(() -> {
-            try {
-                final KVDatabase<ChunkPos, CompoundTag> kv = database.getDatabase(spec);
-                final KVDatabase.StagedValue<CompoundTag> staged = kv.getStagedValue(pos);
-                if (staged.staged()) {
-                    result.complete(Optional.ofNullable(staged.value()));
-                } else {
-                    result.complete(Optional.ofNullable(kv.getValue(pos)));
-                }
-            } catch (CorruptDataException e) {
-                result.completeExceptionally(new IOException("Corrupt chunk data at " + pos, e));
-            } catch (Throwable t) {
-                result.completeExceptionally(t);
-            }
-        }, Thread::startVirtualThread);
-        return result;
-    }
+    private void cesium$chainAfterKey(final ChunkPos pos, final Runnable task, final CompletableFuture<?> result) {
+        final CompletableFuture<Void> tail;
 
-    @Unique
-    private CompletableFuture<Void> cesium$scanVisible(final ChunkPos pos, final StreamTagVisitor scanner,
-                                                        final LMDBInstance database, final DatabaseSpec<ChunkPos, CompoundTag> spec,
-                                                        final CompletableFuture<Void> result) {
-        if (database.closed()) {
-            this.cesium$logClosedRead(pos);
-            result.complete(null);
-            return result;
+        synchronized (this) {
+            tail = this.cesium$keyTails != null ? this.cesium$keyTails.get(pos) : null;
         }
-        CompletableFuture.runAsync(() -> {
-            try {
-                final KVDatabase<ChunkPos, CompoundTag> kv = database.getDatabase(spec);
-                if (!kv.scanStaged(pos, scanner)) {
-                    kv.scan(pos, scanner);
-                }
-                result.complete(null);
-            } catch (CorruptDataException e) {
-                result.completeExceptionally(new IOException("Corrupt chunk data at " + pos, e));
-            } catch (Throwable t) {
-                result.completeExceptionally(t);
-            }
-        }, Thread::startVirtualThread);
-        return result;
-    }
 
-    @Unique
-    private void cesium$scanTag(final ChunkPos pos, final CompoundTag tag, final StreamTagVisitor scanner) {
+        final CompletableFuture<Void> barrier = tail == null
+                ? CompletableFuture.completedFuture(null)
+                : tail.handle((v, t) -> null);
+
         try {
-            final ByteArrayOutputStream bytes = new ByteArrayOutputStream(4096);
-            try (DataOutputStream output = new DataOutputStream(bytes)) {
-                MCHelper.writeNbt(output, tag);
-            }
-            try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
-                MCHelper.parseNbt(input, scanner);
-            }
+            barrier.thenRunAsync(task, Thread::startVirtualThread);
         } catch (final Throwable t) {
-            throw new CorruptDataException("Failed to scan staged chunk data at " + pos, t);
+            result.completeExceptionally(t);
+        }
+    }
+
+    @Unique
+    private void cesium$readVisible(final ChunkPos pos, final LMDBInstance database,
+                                    final DatabaseSpec<ChunkPos, CompoundTag> spec,
+                                    final CompletableFuture<Optional<CompoundTag>> result) {
+        try {
+            if (database.closed()) {
+                this.cesium$logClosedRead(pos);
+                result.complete(Optional.empty());
+                return;
+            }
+
+            result.complete(Optional.ofNullable(database.getDatabase(spec).getValue(pos)));
+        } catch (CorruptDataException e) {
+            result.completeExceptionally(new IOException("Corrupt chunk data at " + pos, e));
+        } catch (Throwable t) {
+            result.completeExceptionally(t);
+        }
+    }
+
+    @Unique
+    private void cesium$scanVisible(final ChunkPos pos, final StreamTagVisitor scanner,
+                                    final LMDBInstance database, final DatabaseSpec<ChunkPos, CompoundTag> spec,
+                                    final CompletableFuture<Void> result) {
+        try {
+            if (database.closed()) {
+                this.cesium$logClosedRead(pos);
+                result.complete(null);
+                return;
+            }
+
+            database.getDatabase(spec).scan(pos, scanner);
+            result.complete(null);
+        } catch (CorruptDataException e) {
+            result.completeExceptionally(new IOException("Corrupt chunk data at " + pos, e));
+        } catch (Throwable t) {
+            result.completeExceptionally(t);
         }
     }
 
@@ -247,7 +224,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        cir.setReturnValue(this.cesium$enqueueTrackedWrite(pos, () -> tag));
+        cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
+            this.cesium$stageTagChecked(pos, tag);
+            return CompletableFuture.completedFuture(tag);
+        }));
     }
 
     @Inject(method = "store(Lnet/minecraft/world/level/ChunkPos;Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -255,7 +235,11 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        cir.setReturnValue(this.cesium$enqueueTrackedWrite(pos, () -> supplier != null ? supplier.get() : null));
+        cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
+            final CompoundTag resolved = supplier != null ? supplier.get() : null;
+            this.cesium$stageTagChecked(pos, resolved);
+            return CompletableFuture.completedFuture(resolved);
+        }));
     }
 
     @Inject(method = "loadAsync(Lnet/minecraft/world/level/ChunkPos;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -263,30 +247,15 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
+        if (this.cesium$closedFlag) {
+            cir.setReturnValue(this.cesium$failedFuture(new CancellationException("Storage worker is closed")));
+            return;
+        }
         final LMDBInstance database = this.cesium$db();
         final DatabaseSpec<ChunkPos, CompoundTag> spec = this.cesium$spec();
-        if (database.closed()) {
-            this.cesium$logClosedRead(pos);
-            final CompletableFuture<Optional<CompoundTag>> closed = new CompletableFuture<>();
-            closed.complete(Optional.empty());
-            cir.setReturnValue(closed);
-            return;
-        }
-        final CompletableFuture<Optional<CompoundTag>> inflight = this.cesium$inflight().get(pos);
-        if (inflight != null) {
-            final CompletableFuture<Optional<CompoundTag>> result = new CompletableFuture<>();
-            inflight.whenComplete((cached, throwable) -> {
-                if (throwable != null) {
-                    this.cesium$inflight().remove(pos, inflight);
-                    this.cesium$readVisible(pos, database, spec, result);
-                } else {
-                    result.complete(cached);
-                }
-            });
-            cir.setReturnValue(result);
-            return;
-        }
-        cir.setReturnValue(this.cesium$readVisible(pos, database, spec, new CompletableFuture<>()));
+        final CompletableFuture<Optional<CompoundTag>> result = new CompletableFuture<>();
+        this.cesium$chainAfterKey(pos, () -> this.cesium$readVisible(pos, database, spec, result), result);
+        cir.setReturnValue(result);
     }
 
     @Inject(method = "scanChunk(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/nbt/StreamTagVisitor;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -297,41 +266,15 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (scanner == null) {
             throw new NullPointerException("scanner");
         }
+        if (this.cesium$closedFlag) {
+            cir.setReturnValue(this.cesium$failedFuture(new CancellationException("Storage worker is closed")));
+            return;
+        }
         final LMDBInstance database = this.cesium$db();
         final DatabaseSpec<ChunkPos, CompoundTag> spec = this.cesium$spec();
-        if (database.closed()) {
-            this.cesium$logClosedRead(pos);
-            final CompletableFuture<Void> closed = new CompletableFuture<>();
-            closed.complete(null);
-            cir.setReturnValue(closed);
-            return;
-        }
         final CompletableFuture<Void> result = new CompletableFuture<>();
-        final CompletableFuture<Optional<CompoundTag>> inflight = this.cesium$inflight().get(pos);
-        if (inflight != null) {
-            inflight.whenComplete((cached, throwable) -> {
-                if (throwable != null) {
-                    this.cesium$inflight().remove(pos, inflight);
-                    this.cesium$scanVisible(pos, scanner, database, spec, result);
-                } else {
-                    CompletableFuture.runAsync(() -> {
-                        try {
-                            if (cached.isPresent()) {
-                                this.cesium$scanTag(pos, cached.get(), scanner);
-                            }
-                            result.complete(null);
-                        } catch (CorruptDataException e) {
-                            result.completeExceptionally(new IOException("Corrupt chunk data at " + pos, e));
-                        } catch (Throwable t) {
-                            result.completeExceptionally(t);
-                        }
-                    }, Thread::startVirtualThread);
-                }
-            });
-            cir.setReturnValue(result);
-            return;
-        }
-        cir.setReturnValue(this.cesium$scanVisible(pos, scanner, database, spec, result));
+        this.cesium$chainAfterKey(pos, () -> this.cesium$scanVisible(pos, scanner, database, spec, result), result);
+        cir.setReturnValue(result);
     }
 
     @Inject(method = "setRawChunkData(Lnet/minecraft/world/level/ChunkPos;Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -339,8 +282,18 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        cir.setReturnValue(this.cesium$enqueueTrackedWrite(pos,
-                () -> this.cesium$parseRaw(pos, data != null ? data.toCompletableFuture().join() : null)));
+        cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
+            if (data == null) {
+                this.cesium$stageTagChecked(pos, null);
+                return CompletableFuture.completedFuture(null);
+            }
+            // Non-blocking composition: never .join() a serializer future on a chain/worker thread.
+            return data.toCompletableFuture().thenApplyAsync(bytes -> {
+                final CompoundTag tag = this.cesium$parseRaw(pos, bytes);
+                this.cesium$stageTagChecked(pos, tag);
+                return tag;
+            }, Thread::startVirtualThread);
+        }));
     }
 
     @Inject(method = "setRawChunkData(Lnet/minecraft/world/level/ChunkPos;[B)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -348,7 +301,11 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        cir.setReturnValue(this.cesium$enqueueTrackedWrite(pos, () -> this.cesium$parseRaw(pos, data)));
+        cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
+            final CompoundTag tag = this.cesium$parseRaw(pos, data);
+            this.cesium$stageTagChecked(pos, tag);
+            return CompletableFuture.completedFuture(tag);
+        }));
     }
 
     @Inject(method = "synchronize(Z)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
@@ -356,33 +313,83 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        cir.setReturnValue(this.cesium$enqueueWrite(() -> {
+        final List<CompletableFuture<Void>> snapshot;
+        synchronized (this) {
             final LMDBInstance database = this.cesium$db();
-            if (database != null && !database.closed()) {
-                database.flushChanges();
+            if (this.cesium$closedFlag || database == null || database.closed()) {
+                cir.setReturnValue(this.cesium$failedFuture(new RejectedExecutionException("Storage worker is closed")));
+                return;
             }
-        }));
+            snapshot = this.cesium$keyTails == null
+                    ? List.of()
+                    : new ArrayList<>(this.cesium$keyTails.values());
+        }
+
+        try {
+            cir.setReturnValue(CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new))
+                    .handle((v, t) -> null)
+                    .thenRunAsync(() -> {
+                        final LMDBInstance database = this.cesium$db();
+                        if (database == null || database.closed()) {
+                            throw new IllegalStateException("Database is closed during synchronize");
+                        }
+                        database.flushChanges();
+                    }, Thread::startVirtualThread));
+        } catch (final Throwable t) {
+            cir.setReturnValue(this.cesium$failedFuture(t));
+        }
     }
 
     /**
-     * C2MEStorageVanillaInterface.close() only closes its backend thread; unlike vanilla IOWorker.close() it
-     * does not wait for queued writes. Drain our write chain and commit staged changes first, while the
-     * ServerLevel database is still open (its close runs after the storage close returns).
+     * Seal the worker against new writes first, then drain all per-key chains accepted before close and flush
+     * while the ServerLevel database is still open. Concurrent/late stores receive an exceptional future instead
+     * of being silently dropped after a successful-looking store.
      */
     @Inject(method = "close()V", at = @At("HEAD"), remap = false)
     private void cesium$close(final CallbackInfo ci) {
         if (!this.cesium$hasStorage()) {
             return;
         }
-        try {
-            this.cesium$enqueueWrite(() -> {
+        final List<CompletableFuture<Void>> snapshot;
+        final CompletableFuture<Void> drainFuture;
+        final boolean runDrain;
+
+        synchronized (this) {
+            if (this.cesium$closeFuture == null) {
+                this.cesium$closedFlag = true;
+                this.cesium$closeFuture = new CompletableFuture<>();
+                drainFuture = this.cesium$closeFuture;
+                snapshot = this.cesium$keyTails == null ? List.of() : new ArrayList<>(this.cesium$keyTails.values());
+                runDrain = true;
+            } else {
+                drainFuture = this.cesium$closeFuture;
+                snapshot = null;
+                runDrain = false;
+            }
+        }
+
+        if (runDrain) {
+            try {
+                if (!snapshot.isEmpty()) {
+                    CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new)).handle((v, t) -> null).join();
+                }
+
                 final LMDBInstance database = this.cesium$db();
                 if (database != null && !database.closed()) {
                     database.flushChanges();
                 }
-            }).join();
-        } catch (final Throwable t) {
-            CESIUM$LOGGER.warn("Failed to flush Cesium changes while closing C2ME storage", t);
+
+                drainFuture.complete(null);
+            } catch (final Throwable t) {
+                drainFuture.completeExceptionally(t);
+                CESIUM$LOGGER.warn("Failed to drain/flush Cesium changes while closing C2ME storage", t);
+            }
+        } else {
+            try {
+                drainFuture.join();
+            } catch (final Throwable ignored) {
+                // The owner close already logged the failure.
+            }
         }
     }
 
@@ -393,7 +400,21 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         }
         this.cesium$backendDetached = true;
         try {
-            final Field field = this.getClass().getDeclaredField("backend");
+            Field field = null;
+
+            for (Class<?> type = this.getClass(); type != null; type = type.getSuperclass()) {
+                try {
+                    field = type.getDeclaredField("backend");
+                    break;
+                } catch (NoSuchFieldException notHere) {
+                    // Walk up the hierarchy in case another mod subclasses the C2ME worker.
+                }
+            }
+
+            if (field == null) {
+                throw new NoSuchFieldException("backend");
+            }
+
             field.setAccessible(true);
             final Object backend = field.get(this);
             if (backend == null) {

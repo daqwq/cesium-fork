@@ -187,6 +187,28 @@ public class DatabaseConvert extends AbstractTask {
             return;
         }
 
+        // An interrupted Anvil -> Cesium run leaves a .converting marker next to the database it was writing.
+        // Its records are only a subset of the Anvil originals; mirroring that subset would delete every
+        // not-yet-converted record from the Anvil side (which is not in any .skipped protection list).
+        final List<Path> sourceDatabases = new ArrayList<>();
+        sourceDatabases.add(playerRoot.resolve(CesiumMod.dbFileName("players")));
+
+        for (final Path dimensionPath : dimensionPaths) {
+            sourceDatabases.add(dimensionPath.resolve(CesiumMod.dbFileName("chunks")));
+        }
+
+        for (final Path sourceDb : sourceDatabases) {
+            final Path marker = sourceDb.resolveSibling(sourceDb.getFileName() + ".converting");
+
+            if (Files.exists(marker)) {
+                throw new IllegalStateException("Refusing Cesium -> Anvil export: the Cesium source database "
+                        + sourceDb + " still has its incomplete-conversion marker (" + marker.getFileName()
+                        + "). Exporting it would mirror an incomplete source and could delete Anvil records "
+                        + "that were never imported. Run 'Anvil -> Cesium' again to finish converting first, "
+                        + "or restore a complete Cesium backup.");
+            }
+        }
+
         long sourceRecords = 0;
         long targetRecords = 0;
 

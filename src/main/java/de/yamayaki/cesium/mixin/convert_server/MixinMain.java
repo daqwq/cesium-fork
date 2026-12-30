@@ -139,7 +139,19 @@ public class MixinMain {
             return;
         }
 
-        final WorldInfo worldInfo = MCHelper.createWorldInfo(registryAccess, levelAccess);
+        final WorldInfo worldInfo;
+
+        try {
+            worldInfo = MCHelper.createWorldInfo(registryAccess, levelAccess);
+        } catch (final Throwable failure) {
+            // Without this the exception escaped into Main.main's catch-all, which logs and returns normally
+            // (exit status 0) even though the server never started and auto_convert did not run.
+            LOGGER.error("Could not inspect the world for auto_convert; refusing to start the server on an "
+                    + "unknown world state. Fix the reported problem (for example level.dat/datapack) and retry.", failure);
+            System.exit(1);
+            return;
+        }
+
         final List<java.nio.file.Path> dimensionPaths = Arrays.stream(worldInfo.levels())
                 .map(WorldInfo.DimensionInfo::path)
                 .collect(Collectors.toList());

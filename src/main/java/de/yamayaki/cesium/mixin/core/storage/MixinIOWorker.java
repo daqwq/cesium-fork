@@ -1,7 +1,9 @@
 package de.yamayaki.cesium.mixin.core.storage;
 
+import de.yamayaki.cesium.accessor.C2MECompat;
 import de.yamayaki.cesium.accessor.DatabaseActions;
 import de.yamayaki.cesium.accessor.DatabaseSetter;
+import de.yamayaki.cesium.accessor.IOWorkerDatabaseAccess;
 import de.yamayaki.cesium.accessor.SpecificationSetter;
 import de.yamayaki.cesium.common.DatabaseSpec;
 import de.yamayaki.cesium.common.lmdb.CorruptDataException;
@@ -24,7 +26,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import java.io.IOException;
 
 @Mixin(IOWorker.class)
-public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSetter, DatabaseActions {
+public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSetter, DatabaseActions, IOWorkerDatabaseAccess {
     private static final Logger LOGGER = LoggerFactory.getLogger(MixinIOWorker.class);
 
     @Mutable @Shadow @Final private RegionFileStorage storage;
@@ -205,11 +207,27 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
             }
         } catch (IOException ignored) {
         }
+
+        // When C2ME's chunk-IO rewrite is active, its wrapper owns a private vanilla RegionFileStorage
+        // backend and thread; stop it now that Cesium's LMDB routing is attached.
+        if (this instanceof C2MECompat compat) {
+            compat.cesium$detachC2MEBackend();
+        }
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public void cesium$setSpec(DatabaseSpec<?, ?> databaseSpec) {
         this.databaseSpec = (DatabaseSpec<ChunkPos, CompoundTag>) databaseSpec;
+    }
+
+    @Override
+    public LMDBInstance cesium$getStorage() {
+        return this.database;
+    }
+
+    @Override
+    public DatabaseSpec<?, ?> cesium$getSpec() {
+        return this.databaseSpec;
     }
 }

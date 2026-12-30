@@ -21,6 +21,8 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
     private final Cursor<byte[]> cursor;
     private final KeySerializer<K> serializer;
     private final Lock readLock;
+    /** ReentrantReadWriteLock read locks can only be released by the thread that acquired them. */
+    private final Thread ownerThread;
 
     private boolean hasNext;
     private boolean closed;
@@ -31,6 +33,7 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
         this.cursor = null;
         this.serializer = null;
         this.readLock = null;
+        this.ownerThread = null;
         this.hasNext = false;
     }
 
@@ -39,6 +42,7 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
         this.cursor = cursor;
         this.serializer = serializer;
         this.readLock = readLock;
+        this.ownerThread = Thread.currentThread();
 
         this.hasNext = this.cursor.first();
     }
@@ -70,6 +74,12 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
 
     @Override
     public void close() throws Exception {
+        if (!this.closed && this.ownerThread != null && Thread.currentThread() != this.ownerThread) {
+            // Fail before closing the cursor/txn or setting closed=true: otherwise the non-owner unlock would
+            // throw IllegalMonitorStateException while the real owner could never release its read lock again.
+            throw new IllegalStateException("SerializingCursor is thread-confined: close it on the thread that opened it");
+        }
+
         // Idempotent: a second close must not unlock a read lock this thread no longer holds (that used to end
         // in IllegalMonitorStateException and could mask the real failure in a finally block).
         if (this.closed || this.cursor == null) {

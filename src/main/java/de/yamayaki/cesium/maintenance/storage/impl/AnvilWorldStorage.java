@@ -34,6 +34,7 @@ import java.util.stream.Stream;
 public class AnvilWorldStorage {
     private static final Pattern PATTERN_MCA = Pattern.compile("^r\\.(-?[0-9]+)\\.(-?[0-9]+)\\.mca$");
     private static final Pattern PATTERN_UID = Pattern.compile("^[0-9a-fA-F]{8}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{12}\\.(dat|json)$");
+    private static final Pattern PATTERN_TEMP = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.(dat|json)\\.tmp$");
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AnvilWorldStorage.class);
 
@@ -293,11 +294,50 @@ public class AnvilWorldStorage {
         private final JsonData advancementsData;
 
         public PlayerStorage(final Path basePath) {
+            this(basePath, false);
+        }
+
+        /**
+         * @param cleanupStaleTemps {@code true} only for the WRITTEN side of a Cesium -> Anvil export: a hard kill
+         *                          during {@code writeAtomically} can leave {@code <uuid>.dat.tmp}/{@code .json.tmp}
+         *                          files behind, which are removed here before the next export starts. The Anvil
+         *                          source of an Anvil -> Cesium run must be left untouched (M3), so it does not
+         *                          clean anything.
+         */
+        public PlayerStorage(final Path basePath, final boolean cleanupStaleTemps) {
             // Since 26.2 the player files live inside "players/" and are split into the sub directories
             // data/ (playerdata NBT), stats/ and advancements/ (both JSON).
             this.playerData = new NbtData(basePath.resolve("data"));
             this.statsData = new JsonData(basePath.resolve("stats"));
             this.advancementsData = new JsonData(basePath.resolve("advancements"));
+
+            if (cleanupStaleTemps) {
+                deleteStaleTempFiles(basePath);
+            }
+        }
+
+        private static void deleteStaleTempFiles(final Path basePath) {
+            for (final Path directory : new Path[]{
+                    basePath.resolve("data"), basePath.resolve("stats"), basePath.resolve("advancements")}) {
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+
+                try (final Stream<Path> files = Files.list(directory)) {
+                    for (final Path file : files
+                            .filter(candidate -> PATTERN_TEMP.matcher(candidate.getFileName().toString()).matches())
+                            .toList()) {
+                        try {
+                            Files.deleteIfExists(file);
+                            LOGGER.warn("[ANVIL] Removed stale player temp file {}", file);
+                        } catch (final IOException e) {
+                            LOGGER.warn("[ANVIL] Could not remove stale player temp file {}", file, e);
+                        }
+                    }
+                } catch (final IOException e) {
+                    LOGGER.warn("[ANVIL] Could not scan {} for stale player temp files", directory, e);
+                }
+            }
         }
 
         @Override

@@ -174,7 +174,14 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
                 : tail.handle((v, t) -> null);
 
         try {
-            barrier.thenRunAsync(task, Thread::startVirtualThread);
+            // thenRunAsync catches executor failures into the returned (previously discarded) stage; without
+            // observing that stage a rejected Thread.startVirtualThread left `result` incomplete forever.
+            barrier.thenRunAsync(task, Thread::startVirtualThread)
+                    .whenComplete((ignored, failure) -> {
+                        if (failure != null) {
+                            result.completeExceptionally(failure);
+                        }
+                    });
         } catch (final Throwable t) {
             result.completeExceptionally(t);
         }
@@ -326,7 +333,9 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         }
 
         try {
-            cir.setReturnValue(CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new))
+            final CompletableFuture<Void> writes = CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new));
+
+            cir.setReturnValue(writes
                     .handle((v, t) -> null)
                     .thenRunAsync(() -> {
                         final LMDBInstance database = this.cesium$db();
@@ -334,7 +343,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
                             throw new IllegalStateException("Database is closed during synchronize");
                         }
                         database.flushChanges();
-                    }, Thread::startVirtualThread));
+                    }, Thread::startVirtualThread)
+                    // Flush what is still valid, then surface a failed write like vanilla's synchronize does;
+                    // the old unconditional .handle(...) turned every failed accepted write into a clean success.
+                    .thenCompose(ignored -> writes.thenApply(x -> (Void) null)));
         } catch (final Throwable t) {
             cir.setReturnValue(this.cesium$failedFuture(t));
         }
@@ -371,7 +383,15 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (runDrain) {
             try {
                 if (!snapshot.isEmpty()) {
-                    CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new)).handle((v, t) -> null).join();
+                    final CompletableFuture<Void> writes = CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new));
+
+                    writes.handle((v, t) -> {
+                        if (t != null) {
+                            CESIUM$LOGGER.warn("A Cesium write in this C2ME worker failed before close; draining the rest and flushing what was accepted", t);
+                        }
+
+                        return null;
+                    }).join();
                 }
 
                 final LMDBInstance database = this.cesium$db();

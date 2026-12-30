@@ -14,8 +14,10 @@ import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -66,6 +68,7 @@ public class DatabaseConvert extends AbstractTask {
         final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("players"));
         final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
         final boolean markerExistedBefore = Files.exists(markerFile);
+        final boolean databaseExistedBefore = Files.exists(dbFile);
 
         if (this.task == Task.TO_CESIUM) {
             // Created before opening the target database, so a kill before the first commit can not look like a
@@ -76,18 +79,21 @@ public class DatabaseConvert extends AbstractTask {
         IWorldStorage.clearSkippedByKind();
         this.prepareMirrorProtection(dbFile);
         boolean completed = false;
+        boolean targetOpened = false;
 
         try (
                 final IPlayerStorage _old = this.pStorage(storagePath, true);
                 final IPlayerStorage _new = this.pStorage(storagePath, false)
         ) {
+            targetOpened = true;
             copyAllElements(_old, _new);
             completed = !this.cancelled() && !this.failed();
         } catch (final Throwable t) {
             throw new RuntimeException("Could not copy all player data.", t);
         } finally {
             this.persistSkippedManifest(dbFile, completed);
-            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, completed, dbFile);
+            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
+                    completed, dbFile);
             IWorldStorage.clearMirrorProtected();
             IWorldStorage.clearSkippedByKind();
             this.reportSkippedRecords(skippedBefore, "player");
@@ -135,6 +141,7 @@ public class DatabaseConvert extends AbstractTask {
         // Snapshot BEFORE markConversionStarted writes a fresh marker, otherwise a marker we just created
         // looks pre-existing and would never be cleaned up if target opening fails.
         final boolean markerExistedBefore = Files.exists(markerFile);
+        final boolean databaseExistedBefore = Files.exists(dbFile);
 
         if (this.task == Task.TO_CESIUM) {
             CesiumMod.markConversionStarted(dbFile);
@@ -143,18 +150,21 @@ public class DatabaseConvert extends AbstractTask {
         IWorldStorage.clearSkippedByKind();
         this.prepareMirrorProtection(dbFile);
         boolean completed = false;
+        boolean targetOpened = false;
 
         try (
                 final IDimensionStorage _old = this.cStorage(storagePath, true);
                 final IDimensionStorage _new = this.cStorage(storagePath, false)
         ) {
+            targetOpened = true;
             copyAllElements(_old, _new);
             completed = !this.cancelled() && !this.failed();
         } catch (final Throwable t) {
             throw new RuntimeException("Could not copy all level data.", t);
         } finally {
             this.persistSkippedManifest(dbFile, completed);
-            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, completed, dbFile);
+            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
+                    completed, dbFile);
             IWorldStorage.clearMirrorProtected();
             IWorldStorage.clearSkippedByKind();
             this.reportSkippedRecords(skippedBefore, "level");
@@ -317,12 +327,29 @@ public class DatabaseConvert extends AbstractTask {
     // repairs the files).
 
     /**
-     * Removes a .converting marker that THIS run created when target opening failed before the target database
-     * file was ever created (for example the M1 format-mismatch guard refusing). A marker that existed before this
-     * run, or any marker next to an already-created target database (partial copy), is always kept (R46-11).
+     * Removes a .converting marker that THIS run created when target opening failed before the target was ever
+     * opened for writing (for example the M1 format-mismatch guard refusing, even if a healthy database file
+     * already existed and was left untouched). A marker that existed before this run, or any marker for a target
+     * that was opened (partial copy), is always kept (R46-11).
      */
-    private void removeOrphanMarkerIfUnwritten(final Path markerFile, final boolean markerExistedBefore, final boolean completed, final Path dbFile) {
-        if (this.task != Task.TO_CESIUM || completed || markerExistedBefore || Files.exists(dbFile)) {
+    private void removeOrphanMarkerIfUnwritten(final Path markerFile, final boolean markerExistedBefore,
+                                               final boolean targetOpened, final boolean databaseExistedBefore,
+                                               final boolean completed, final Path dbFile) {
+        if (this.task != Task.TO_CESIUM || completed || markerExistedBefore) {
+            return;
+        }
+
+        // A target that was opened may already have received copied records: keep the marker so the partial
+        // database stays protected until the conversion is resumed (even when the file existed before this run -
+        // resuming into a previous database is a normal FILL_MISSING case).
+        if (targetOpened) {
+            return;
+        }
+
+        // The target was never opened. If this run did not create the database file either (it did not exist
+        // before and still does not exist), the freshly created marker is an orphan. A pre-existing database that
+        // was never opened or modified is also untouched, so the marker must not lock it out.
+        if (!databaseExistedBefore && Files.exists(dbFile)) {
             return;
         }
 
@@ -456,7 +483,27 @@ public class DatabaseConvert extends AbstractTask {
         }
 
         Collections.sort(lines);
-        Files.write(manifest, lines, StandardCharsets.UTF_8);
+
+        // Write through a sibling temp file and an atomic replace: an interrupted in-place write would leave a
+        // truncated manifest whose missing keys no longer protect their Anvil records from a later MIRROR export.
+        final Path temp = manifest.resolveSibling(manifest.getFileName() + ".tmp");
+
+        try {
+            Files.write(temp, lines, StandardCharsets.UTF_8);
+
+            try {
+                Files.move(temp, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (final AtomicMoveNotSupportedException notAtomic) {
+                Files.move(temp, manifest, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (final IOException | RuntimeException failure) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (final IOException ignored) {
+            }
+
+            throw failure;
+        }
     }
 
     private static boolean isDimensionKind(final String kind) {
@@ -500,6 +547,7 @@ public class DatabaseConvert extends AbstractTask {
 
         try {
             int dispatched = 0;
+            int lastFlushAt = 0;
 
             while (this.shouldContinue() && iterator.hasNext()) {
                 copyTasks.add(this.copyBetween(iterator.next(), source, target));
@@ -516,8 +564,14 @@ public class DatabaseConvert extends AbstractTask {
                     // stay in memory between flushes (bounded by the batch) and are committed by the final
                     // flush in the storage close() as well, so a kill loses at most one batch - which the
                     // next FILL_MISSING / MIRROR run re-copies.
-                    if (dispatched % FLUSH_BATCH_RECORDS == 0) {
+                    //
+                    // R67: the threshold is checked at the batch boundary with a separate counter. Testing
+                    // `dispatched % 16384 == 0` inside this `dispatched % taskCount == 0` branch only fired when
+                    // dispatched was a multiple of both values; a CPU count with an odd factor (6, 10, 12, 24)
+                    // flushed only every lcm(16384, taskCount) records instead of at the documented batch.
+                    if (dispatched - lastFlushAt >= FLUSH_BATCH_RECORDS) {
                         target.flush();
+                        lastFlushAt = dispatched;
                     }
                 }
             }
@@ -603,7 +657,9 @@ public class DatabaseConvert extends AbstractTask {
     private @NotNull IPlayerStorage pStorage(final Path path, final boolean old) {
         if (!old) {
             return this.task == Task.TO_ANVIL
-                    ? new AnvilWorldStorage.PlayerStorage(path)
+                    // The Anvil side is the written side of a mirror export; clean tmp files left by a killed
+                    // earlier export before starting. The Anvil source of Anvil -> Cesium is never cleaned.
+                    ? new AnvilWorldStorage.PlayerStorage(path, true)
                     : new CesiumWorldStorage.PlayerStorage(path, false);
         }
 

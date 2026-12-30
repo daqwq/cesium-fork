@@ -33,6 +33,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -106,16 +107,50 @@ public abstract class MixinWorldUpgrader {
      * database-open check had been moved forward.
      */
     @Inject(method = "init", at = @At("HEAD"))
-    private void cesium$refuseRecreateRegionFiles(final CallbackInfo ci) {
+    private void cesium$refuseRecreateRegionFiles(final ResourceKey<Level> dimension,
+                                                  final LevelStorageSource.LevelStorageAccess levelAccess,
+                                                  final CallbackInfo ci) {
         this.cesium$checkNotFailed();
 
-        if (this instanceof UpgraderAccess access && access.cesium$recreateRegionFiles()) {
-            this.cesium$markFailed();
-
-            throw new IllegalStateException("--recreateRegionFiles is not supported on a Cesium world: the "
-                    + "upgraded data would be written to a temporary region directory and then discarded. "
-                    + "Nothing was changed. Run --forceUpgrade without --recreateRegionFiles instead.");
+        if (!(this instanceof UpgraderAccess access) || !access.cesium$recreateRegionFiles()) {
+            return;
         }
+
+        // Only a dimension that actually stores its data in Cesium is upgraded by this mod. A vanilla Anvil
+        // world (or an unconverted dimension of a mixed world) keeps vanilla's --recreateRegionFiles support,
+        // and the mixin must not refuse an operation it does not touch.
+        if (!cesium$hasCesiumDatabase(levelAccess.getDimensionPath(dimension))) {
+            return;
+        }
+
+        this.cesium$markFailed();
+
+        throw new IllegalStateException("--recreateRegionFiles is not supported on a Cesium world: the "
+                + "upgraded data would be written to a temporary region directory and then discarded. "
+                + "Nothing was changed. Run --forceUpgrade without --recreateRegionFiles instead.");
+    }
+
+    /**
+     * Whether this dimension already has a Cesium database (configured or the other compression format, including
+     * an unfinished conversion marked by {@code .converting}). A dimension without one is a vanilla Anvil store
+     * that this mixin must leave to the original vanilla upgrader.
+     */
+    @Unique
+    private static boolean cesium$hasCesiumDatabase(final Path dimensionPath) {
+        if (dimensionPath == null) {
+            return false;
+        }
+
+        for (final String dbName : new String[]{CesiumMod.dbFileName("chunks"), CesiumMod.otherDbFileName("chunks")}) {
+            final Path dbFile = dimensionPath.resolve(dbName);
+
+            if (Files.exists(dbFile)
+                    || Files.exists(dbFile.resolveSibling(dbFile.getFileName() + ".converting"))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Closes anything init managed to create before failing, including a partially-created storage worker. */
@@ -195,7 +230,7 @@ public abstract class MixinWorldUpgrader {
      * @author Yamayaki
      * @reason Supply the chunk list from the Cesium database instead of the region files.
      */
-    @Redirect(
+    @WrapOperation(
             method = "init",
             at = @At(
                     value = "INVOKE",
@@ -205,10 +240,20 @@ public abstract class MixinWorldUpgrader {
     private List<net.minecraft.util.worldupdate.FileToUpgrade> cesiumGetChunks(
             net.minecraft.util.worldupdate.RegionStorageUpgrader instance,
             RegionStorageInfo regionStorageInfo,
-            Path path
+            Path path,
+            Operation<List<net.minecraft.util.worldupdate.FileToUpgrade>> original
     ) {
-        final LMDBInstance dbInstance = CesiumMod.openWorldDB(path.getParent());
-        this.cesium$database = dbInstance;
+        final Path dimensionPath = path == null ? null : path.getParent();
+
+        // A vanilla Anvil world (or an unconverted dimension) has no Cesium database: leave the whole upgrade to
+        // vanilla. Unconditionally opening the Cesium database here made openWorldDB refuse an unconverted Anvil
+        // dimension (ANVIL_UNCONVERTED) - or, for a dimension without Anvil files, created an empty chunks.db -
+        // so optimizing a vanilla world was broken merely by installing Cesium.
+        if (!cesium$hasCesiumDatabase(dimensionPath)) {
+            this.cesium$database = null;
+
+            return original.call(instance, regionStorageInfo, path);
+        }
 
         final DatabaseSpec<ChunkPos, CompoundTag> databaseSpec = switch (regionStorageInfo.type()) {
             case "entities" -> WorldDatabaseSpecs.ENTITY;
@@ -216,6 +261,9 @@ public abstract class MixinWorldUpgrader {
             case "chunk" -> WorldDatabaseSpecs.CHUNK_DATA;
             default -> throw new IllegalStateException("Unexpected value: " + regionStorageInfo.type());
         };
+
+        final LMDBInstance dbInstance = CesiumMod.openWorldDB(dimensionPath);
+        this.cesium$database = dbInstance;
 
         ((DatabaseSetter) this.storage).cesium$setStorage(dbInstance);
         ((SpecificationSetter) this.storage).cesium$setSpec(databaseSpec);
@@ -272,7 +320,10 @@ public abstract class MixinWorldUpgrader {
             )
     )
     private void cesiumFlush(CallbackInfo ci) {
-        if (this.cesium$chunkCount % 1024 == 0 && this.storage instanceof DatabaseActions databaseActions) {
+        // A vanilla Anvil dimension upgraded through the original file list has no Cesium database attached;
+        // flushing the worker's null database would NPE on the first chunk (this included).
+        if (this.cesium$database != null && this.cesium$chunkCount % 1024 == 0
+                && this.storage instanceof DatabaseActions databaseActions) {
             databaseActions.cesium$flush();
         }
 

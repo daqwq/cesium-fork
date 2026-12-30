@@ -48,8 +48,14 @@ public abstract class MixinWorldOpenFlows {
         levelAccess.safeClose();
 
         final Minecraft minecraft = Minecraft.getInstance();
+        // Vanilla's own error paths call onExit after safeClose (it restores the exact screen the open flow was
+        // started from, with its list state and parent screen). Constructing a fresh parentless SelectWorldScreen
+        // instead discarded the caller's screen and turned ESC from the world list into a trip to the title screen.
+        final Runnable exit = onExit != null
+                ? onExit
+                : () -> minecraft.setScreenAndShow(new SelectWorldScreen(null));
         minecraft.setScreenAndShow(new AlertScreen(
-                () -> minecraft.setScreenAndShow(new SelectWorldScreen(null)),
+                exit,
                 CesiumText.of("cesium.refusal.title", "Cesium 无法打开此世界"),
                 refusal));
 

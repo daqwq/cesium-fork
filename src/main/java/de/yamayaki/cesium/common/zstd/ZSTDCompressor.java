@@ -208,6 +208,13 @@ public class ZSTDCompressor implements ICompressor {
                 ? CONTENT_SIZE_UNKNOWN
                 : readUnsignedLE(input, offset, contentSizeLength) + (contentSizeLength == 2 ? 256L : 0L);
 
+        if (contentSizeLength == 8 && declaredContentSize < 0L) {
+            // An 8-byte content size with the top bit set is at least 2^63 bytes (over 256 MiB by a huge margin).
+            // readUnsignedLE returns it as a negative long, which would collide with the CONTENT_SIZE_UNKNOWN
+            // sentinel (-1) for the all-0xFF field and route the frame to the streaming path; reject it instead.
+            throw new IllegalStateException("zstd frame declares an out-of-range content size");
+        }
+
         offset += contentSizeLength;
         requireAvailable(input, offset, 0, "frame header");
 

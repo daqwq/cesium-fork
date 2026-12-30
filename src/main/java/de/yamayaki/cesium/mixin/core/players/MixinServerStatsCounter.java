@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.mojang.datafixers.DataFixer;
 import de.yamayaki.cesium.accessor.DatabaseSetter;
+import de.yamayaki.cesium.accessor.PlayerStatsAccess;
 import de.yamayaki.cesium.common.lmdb.CorruptDataException;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import de.yamayaki.cesium.common.spec.PlayerDatabaseSpecs;
@@ -31,7 +32,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 
 @Mixin(ServerStatsCounter.class)
-public abstract class MixinServerStatsCounter extends StatsCounter implements DatabaseSetter {
+public abstract class MixinServerStatsCounter extends StatsCounter implements DatabaseSetter, PlayerStatsAccess {
     @Shadow
     @Final
     private static Logger LOGGER;
@@ -45,6 +46,9 @@ public abstract class MixinServerStatsCounter extends StatsCounter implements Da
 
     @Unique
     private LMDBInstance database;
+
+    @Unique
+    private UUID cesium$playerUuid;
 
     @Unique
     private DataFixer cesium$fixerUpper;
@@ -95,6 +99,17 @@ public abstract class MixinServerStatsCounter extends StatsCounter implements Da
 
     @Override
     public void cesium$setStorage(LMDBInstance storage) {
+        this.cesium$setStorage(storage, this.getUuid());
+    }
+
+    /**
+     * The player UUID comes from PlayerList's stats map key (the {@code computeIfAbsent} redirect has it). Parsing
+     * it from {@code this.file} is only a fallback: vanilla's locateStatsFile falls back to
+     * {@code players/stats/<playerName>.json} when migrating a legacy file fails, and the old code then returned
+     * null and silently never loaded or saved that player's statistics.
+     */
+    @Override
+    public void cesium$setStorage(final LMDBInstance storage, final @Nullable UUID playerUuid) {
         this.database = storage;
 
         if (this.cesium$loaded) {
@@ -103,13 +118,15 @@ public abstract class MixinServerStatsCounter extends StatsCounter implements Da
             return;
         }
 
-        this.cesium$loaded = true;
-
-        final UUID uuid = this.getUuid();
+        final UUID uuid = playerUuid != null ? playerUuid : this.getUuid();
 
         if (uuid == null) {
+            // Do not mark loaded yet: a later call with the real UUID may still load the record.
             return;
         }
+
+        this.cesium$playerUuid = uuid;
+        this.cesium$loaded = true;
 
         final String json;
 
@@ -136,6 +153,11 @@ public abstract class MixinServerStatsCounter extends StatsCounter implements Da
         } catch (Exception var4) {
             LOGGER.error("Couldn't read statistics for player {}", uuid, var4);
         }
+    }
+
+    @Unique
+    private @Nullable UUID cesium$resolvedUuid() {
+        return this.cesium$playerUuid != null ? this.cesium$playerUuid : this.getUuid();
     }
 
     /**
@@ -174,7 +196,7 @@ public abstract class MixinServerStatsCounter extends StatsCounter implements Da
             )
     )
     public void redirectWrite(com.google.gson.Gson gson, JsonElement jsonElement, com.google.gson.stream.JsonWriter jsonWriter) {
-        final UUID uuid = this.getUuid();
+        final UUID uuid = this.cesium$resolvedUuid();
 
         if (uuid == null) {
             return;

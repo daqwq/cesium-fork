@@ -186,6 +186,16 @@ public class CesiumMod implements ModInitializer {
         return MaintenanceGuard.withOpenGuard(absBase, () -> {
             final Path dbFile = absBase.resolve(dbFileName(dbName));
 
+            // The exclusive open is not registered in OPEN_DATABASES and does not wait for a teardown. Refuse if
+            // another live holder (or a teardown that has not finished mapping removal) still owns this file:
+            // opening a second MDB_NOLOCK environment on the same file then would race its final commit/mapping.
+            final LMDBInstance live = OPEN_DATABASES.get(dbFile);
+
+            if (live != null && !live.teardownComplete()) {
+                throw new IllegalStateException("The Cesium database " + dbFile
+                        + " is still open or being torn down; close it before compacting.");
+            }
+
             // Same format guard as the normal open: refuse to compact against a database of the other compression
             // format. (The compaction task additionally pre-checks the file name itself before ever calling this.)
             final String refusal = normalOpenRefusal(absBase, dbName);
@@ -1134,12 +1144,23 @@ public class CesiumMod implements ModInitializer {
         }
 
         try (final var files = Files.walk(dimensions, MAX_DIMENSION_DEPTH)) {
-            for (final Path file : files.filter(Files::isRegularFile).toList()) {
-                final String name = file.getFileName().toString();
+            final boolean converted = files
+                    .filter(Files::isRegularFile)
+                    .anyMatch(file -> {
+                        final String name = file.getFileName().toString();
 
-                if (name.equals(dbFileName("chunks")) || name.equals(otherDbFileName("chunks"))) {
-                    return true;
-                }
+                        if (!(name.equals(dbFileName("chunks")) || name.equals(otherDbFileName("chunks")))) {
+                            return false;
+                        }
+
+                        // A database that still carries its incomplete-conversion marker is not proof of a
+                        // completed conversion: treating it as one let an empty players.db bypass the
+                        // EMPTY_LEFTOVER refusal while the chunk database was still half converted.
+                        return !Files.exists(file.resolveSibling(name + ".converting"));
+                    });
+
+            if (converted) {
+                return true;
             }
         } catch (final IOException unreadable) {
             LOGGER.debug("Could not look for dimension databases under {}", dimensions, unreadable);

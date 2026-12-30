@@ -1,5 +1,6 @@
 package de.yamayaki.cesium.maintenance.storage;
 
+import de.yamayaki.cesium.common.lmdb.CorruptDataException;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.ChunkPos;
 import org.jetbrains.annotations.NotNull;
@@ -57,12 +58,103 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
      */
     AtomicReference<Map<String, Set<Object>>> MIRROR_PROTECTED = new AtomicReference<>(Map.of());
 
+    /**
+     * Per-task conversion state. {@link #SKIPPED_BY_KIND} and {@link #MIRROR_PROTECTED} used to be shared by
+     * every conversion in the process, which is fine for the single GUI/CLI task but corrupts two worlds that
+     * the maintenance guard allows to convert concurrently: one task could drain the other's skipped keys into
+     * its own manifest, or apply its MIRROR protection list to the other world's copy. DatabaseConvert installs
+     * one context on its worker thread and on every copy worker thread, so each task sees only its own state.
+     */
+    final class ConversionContext {
+        private final AtomicLong skippedSourceRecords = new AtomicLong();
+        private final Map<String, Set<Object>> skippedByKind = new ConcurrentHashMap<>();
+        private final AtomicReference<Map<String, Set<Object>>> mirrorProtected = new AtomicReference<>(Map.of());
+
+        public long skippedRecords() {
+            return this.skippedSourceRecords.get();
+        }
+
+        public void recordSkipped(final String kind, final Object key) {
+            this.skippedSourceRecords.incrementAndGet();
+            this.skippedByKind.computeIfAbsent(kind, k -> ConcurrentHashMap.newKeySet()).add(key);
+        }
+
+        public void clearSkippedByKind() {
+            this.skippedByKind.clear();
+        }
+
+        public Map<String, Set<Object>> drainSkippedByKind() {
+            final Map<String, Set<Object>> snapshot = new LinkedHashMap<>();
+
+            for (final String kind : new ArrayList<>(this.skippedByKind.keySet())) {
+                final Set<Object> removed = this.skippedByKind.remove(kind);
+
+                if (removed != null && !removed.isEmpty()) {
+                    snapshot.put(kind, new LinkedHashSet<>(removed));
+                }
+            }
+
+            return snapshot;
+        }
+
+        public void setMirrorProtected(final Map<String, Set<Object>> protectedKeys) {
+            this.mirrorProtected.set(protectedKeys == null ? Map.of() : protectedKeys);
+        }
+
+        public void clearMirrorProtected() {
+            this.mirrorProtected.set(Map.of());
+        }
+
+        public boolean isMirrorProtected(final String kind, final Object key) {
+            final Map<String, Set<Object>> protectedKeys = this.mirrorProtected.get();
+
+            if (protectedKeys.isEmpty()) {
+                return false;
+            }
+
+            final Set<Object> keys = protectedKeys.get(kind);
+            return keys != null && keys.contains(key);
+        }
+    }
+
+    /** The conversion context active on this thread, or {@code null} outside a conversion worker. */
+    ThreadLocal<ConversionContext> CURRENT_CONTEXT = new ThreadLocal<>();
+
+    static void enterContext(final ConversionContext context) {
+        if (context == null) {
+            CURRENT_CONTEXT.remove();
+        } else {
+            CURRENT_CONTEXT.set(context);
+        }
+    }
+
+    static void exitContext() {
+        CURRENT_CONTEXT.remove();
+    }
+
+    private static ConversionContext currentContext() {
+        return CURRENT_CONTEXT.get();
+    }
+
     static void clearSkippedByKind() {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            context.clearSkippedByKind();
+            return;
+        }
+
         SKIPPED_BY_KIND.clear();
     }
 
     /** Snapshot and clear the keys skipped since the last call, grouped by sub-store kind. */
     static Map<String, Set<Object>> drainSkippedByKind() {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            return context.drainSkippedByKind();
+        }
+
         final Map<String, Set<Object>> snapshot = new LinkedHashMap<>();
 
         for (final String kind : new ArrayList<>(SKIPPED_BY_KIND.keySet())) {
@@ -77,14 +169,34 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
     }
 
     static void setMirrorProtected(final Map<String, Set<Object>> protectedKeys) {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            context.setMirrorProtected(protectedKeys);
+            return;
+        }
+
         MIRROR_PROTECTED.set(protectedKeys == null ? Map.of() : protectedKeys);
     }
 
     static void clearMirrorProtected() {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            context.clearMirrorProtected();
+            return;
+        }
+
         MIRROR_PROTECTED.set(Map.of());
     }
 
     private static boolean isMirrorProtected(final String kind, final Object key) {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            return context.isMirrorProtected(kind, key);
+        }
+
         final Map<String, Set<Object>> protectedKeys = MIRROR_PROTECTED.get();
 
         if (protectedKeys.isEmpty()) {
@@ -133,8 +245,15 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
                 throw new RuntimeException(unreadable);
             }
 
-            SKIPPED_SOURCE_RECORDS.incrementAndGet();
-            SKIPPED_BY_KIND.computeIfAbsent(kind, k -> ConcurrentHashMap.newKeySet()).add(key);
+            final ConversionContext context = currentContext();
+
+            if (context != null) {
+                context.recordSkipped(kind, key);
+            } else {
+                SKIPPED_SOURCE_RECORDS.incrementAndGet();
+                SKIPPED_BY_KIND.computeIfAbsent(kind, k -> ConcurrentHashMap.newKeySet()).add(key);
+            }
+
             LOGGER.warn("Skipping an unreadable record for {} in the conversion source; its file was left "
                     + "untouched and the record will start fresh in the converted world", key, unreadable);
 
@@ -153,18 +272,11 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
     ) {
         try {
             return to.get(key);
-        } catch (final Throwable unreadable) {
-            // Same Error policy as getRecordForCopy: an Error is not a damaged record. Downgrading it to
-            // "missing" overwrote the target record with the stale Anvil snapshot (FILL_MISSING promises never
-            // to replace an existing record) and let the run continue after an OutOfMemoryError.
-            if (unreadable instanceof Error error) {
-                throw error;
-            }
-
-            if (!(unreadable instanceof Exception)) {
-                throw new RuntimeException(unreadable);
-            }
-
+        } catch (final CorruptDataException unreadable) {
+            // Only a damaged record may be downgraded to "missing" (so the Anvil snapshot can repair it).
+            // An unexpected RuntimeException (closed environment, broken implementation, bug) is not a damaged
+            // record: treating it as missing silently overwrote the target with stale data and let a broken
+            // conversion report success instead of aborting.
             LOGGER.warn("The conversion target record for {} is unreadable and will be filled from the source", key, unreadable);
             return null;
         }

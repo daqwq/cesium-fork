@@ -166,7 +166,7 @@
   - 26.1 无 C2ME `R62_SERVER_ALL_OK`（`e2e/r67/logs/server-26.1.log`）
   - 26.1 同装 C2ME `R63_C2ME_SERVER_ALL_OK`（`e2e/r67/logs/server-26.1-c2me.log`）
   - 26.1.1 `R61_SERVER_ALL_OK`、26.1.2 `R59_SERVER_ALL_OK`、26.3 `R57_SERVER_ALL_OK`、26.4.1 `R58_SERVER_ALL_OK`（`e2e/r67/logs/server-*.log`）
-  - 26.2 使用原生 26.2 转换夹具跑同套 9 场景：`e2e/r67/logs/server-26.2.log`（见下方备注）
+  - 26.2 使用原生 26.2 转换夹具跑同套 9 场景 `R59_SERVER_ALL_OK` 32/32（`e2e/r67/logs/server-26.2.log`）
   - `--recreateRegionFiles` 单独执行于 Cesium 世界：日志 `Refusing to start: --recreateRegionFiles is not supported on a Cesium world`、exit 1（`e2e/r67/logs/recreate-alone.log`）。
 - **交付校验**：`finalize_all.py` `FINALIZE_ALL_OK`；`audit_all_final.py` 的 7 目录 `sha256sum -c`、zip 内部校验全部通过；PUBLISHING 保持冻结哈希。
 
@@ -208,4 +208,6 @@
 
 ## 7. GitHub 与 F 盘备份
 
-（本节由发布/同步结果补充）
+- **GitHub**（`daqwq/cesium-fork`，2026-12-30 自动发布）：共 **35 个 Release、140 个附件**（历史 0.3.17/0.3.18/0.3.19/0.3.20 共 28 个全部保留，新建 7 个 `0.3.21` Release 各 4 附件）；0.3.21 的 28 个附件 sha256 digest 与桌面/本地文件全部一致；7 个分支 HEAD 与本地发布仓一致；7 个 0.3.21 标签指向正确提交（`mc/26.4` 双提交 `0.3.21+26.4` / `0.3.21+26.4.1`）；`main` 含 `docs/R67-AUDIT-FIX.md`、`docs/R66-AUDIT-FIX.md`、`USAGE.md`、`CHANGELOG.md`，`MOD-DESCRIPTION.md` 与 `PUBLISHING.md` 为 404（`e2e/r67/logs/verify-github.log`，`VERIFY_GITHUB_OK`）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：`tools/sync_f_backup.py` 输出 `F_BACKUP_SYNC_OK`（`e2e/r67/logs/f-backup-sync3.log`）；七个 MC 目录顶层为 `0.3.21+<mc>` 的 8 文件，原 `0.3.20` 已归档为 `<mc>/0.3.20/`（每个 MC 目录现有顶层 + `0.3.17`/`0.3.18`/`0.3.19`/`0.3.20` 共 5 套目录，合计 **35 套目录**）；根 `USAGE.md` 与桌面一致；全部 35 个目录 `sha256sum -c SHA256SUMS.txt` 通过、每套恰好 8 文件且无 `PUBLISHING.md`/`USAGE.md`（`ALL_F_SHA256_OK`、`F_LAYOUT_8_FILES_OK sets= 35`）。
+- 同步过程中 123 云盘虚拟盘偶发 `OSError [Errno 22]`（上传队列繁忙时读/写短暂失败），已为 `tools/sync_f_backup.py` 增加读/写/校验重试；另清理两处既有历史残留（`26.2/0.3.17/USAGE.md`、`26.4.1/0.3.18/` 里错放的 3 个 0.3.18+26.4 旧文件）后，所有目录恢复固定 8 文件结构。

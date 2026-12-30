@@ -208,9 +208,18 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
         } catch (IOException ignored) {
         }
 
-        // When C2ME's chunk-IO rewrite is active, its wrapper owns a private vanilla RegionFileStorage
-        // backend and thread; stop it now that Cesium's LMDB routing is attached.
-        if (this instanceof C2MECompat compat) {
+        this.cesium$detachC2MEBackendIfReady();
+    }
+
+    /**
+     * When C2ME's chunk-IO rewrite is active, its wrapper owns a private vanilla RegionFileStorage backend and
+     * thread. Stop it only once both the database and the database spec are attached: before that point the
+     * C2ME compatibility mixin deliberately falls through to the original implementation, which needs a live
+     * backend instead of a closed one.
+     */
+    @Unique
+    private void cesium$detachC2MEBackendIfReady() {
+        if (this.database != null && this.databaseSpec != null && this instanceof C2MECompat compat) {
             compat.cesium$detachC2MEBackend();
         }
     }
@@ -219,6 +228,7 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     @SuppressWarnings("unchecked")
     public void cesium$setSpec(DatabaseSpec<?, ?> databaseSpec) {
         this.databaseSpec = (DatabaseSpec<ChunkPos, CompoundTag>) databaseSpec;
+        this.cesium$detachC2MEBackendIfReady();
     }
 
     @Override

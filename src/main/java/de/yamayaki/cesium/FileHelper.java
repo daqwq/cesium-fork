@@ -92,13 +92,29 @@ public class FileHelper {
      * regular file"; access-control and attribute-read failures propagate so callers fail closed instead of
      * silently treating an unreadable player/region file as absent.
      */
-    private static boolean isRegularFileStrict(final @NotNull Path path) {
+    public static boolean isRegularFileStrict(final @NotNull Path path) {
         try {
             return Files.readAttributes(path, BasicFileAttributes.class).isRegularFile();
         } catch (final NoSuchFileException absent) {
             return false;
         } catch (final IOException unreadable) {
             throw new UncheckedIOException("Could not inspect file attributes of " + path, unreadable);
+        }
+    }
+
+    /**
+     * Strict existence check for safety guards: only {@code NoSuchFileException} means "absent". A transient
+     * attribute-read failure propagates as {@code UncheckedIOException} so callers fail closed instead of
+     * treating a conversion marker or an other-format database as missing.
+     */
+    public static boolean existsStrict(final @NotNull Path path) {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class);
+            return true;
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            throw new UncheckedIOException("Could not inspect path " + path, unreadable);
         }
     }
 

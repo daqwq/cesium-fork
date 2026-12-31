@@ -70,13 +70,91 @@ public class MixinMain {
             final String[] strings, final CallbackInfo ci, final @Local OptionSet optionSet,
             final @Local LevelStorageSource.LevelStorageAccess levelAccess, final @Local RegistryAccess.Frozen registryAccess
     ) {
+        // --recreateRegionFiles cannot run on a Cesium world. Refuse BEFORE any planned Cesium conversion:
+        // otherwise default auto_convert (or --cesiumConvertTo cesium) converted the Anvil world first and only
+        // then the upgrader refused with "Nothing was changed" although the world had already been rewritten.
+        if (cesium$recreateRegionFilesRequested(optionSet)
+                && cesium$willConvertToCesium(optionSet, levelAccess, registryAccess)) {
+            cesium$refuseRecreateRegionFilesOnCesium();
+        }
+
         if (optionSet.has(cesium$convertOption)) {
             cesium$runCliConversion(optionSet, levelAccess, registryAccess);
         } else {
             cesium$runAutoConvert(levelAccess, registryAccess);
         }
 
+        // Also refuse an already-Cesium world when no conversion ran (or an explicit TO_ANVIL conversion did
+        // not apply) before vanilla Main.forceUpgrade gets a chance to run.
+        cesium$refuseRecreateRegionFilesIfCesium(optionSet, levelAccess);
         cesium$refuseUnopenableWorld(levelAccess, registryAccess);
+    }
+
+    @Unique
+    private static boolean cesium$recreateRegionFilesRequested(final OptionSet optionSet) {
+        return optionSet != null && optionSet.has("recreateRegionFiles");
+    }
+
+    @Unique
+    private static void cesium$refuseRecreateRegionFilesOnCesium() {
+        LOGGER.error("Refusing to start: --recreateRegionFiles is not supported on a Cesium world. The upgraded "
+                + "data would be written to a temporary region directory and then discarded, so the world would "
+                + "keep its old data while the command reported success. Run --forceUpgrade without "
+                + "--recreateRegionFiles instead.");
+
+        throw cesium$exitAfterRefusal("Refusing to start: --recreateRegionFiles is not supported on a Cesium world.");
+    }
+
+    @Unique
+    private static void cesium$refuseRecreateRegionFilesIfCesium(
+            final OptionSet optionSet, final LevelStorageSource.LevelStorageAccess levelAccess
+    ) {
+        if (!cesium$recreateRegionFilesRequested(optionSet) || levelAccess == null) {
+            return;
+        }
+
+        if (!CesiumMod.isCesiumWorld(levelAccess)) {
+            return;
+        }
+
+        cesium$refuseRecreateRegionFilesOnCesium();
+    }
+
+    /**
+     * Whether a conversion to Cesium is about to run for this startup. Used only to refuse --recreateRegionFiles
+     * before an automatic/explicit conversion can modify the world; errors are left for runAutoConvert to report.
+     */
+    @Unique
+    private static boolean cesium$willConvertToCesium(
+            final OptionSet optionSet, final LevelStorageSource.LevelStorageAccess levelAccess,
+            final RegistryAccess.Frozen registryAccess
+    ) {
+        if (optionSet.has(cesium$convertOption)) {
+            return "cesium".equals(optionSet.valueOf(cesium$convertOption).trim().toLowerCase(Locale.ROOT));
+        }
+
+        final boolean enabled;
+
+        try {
+            enabled = CesiumMod.config().autoConvert();
+        } catch (final Throwable configProblem) {
+            return false;
+        }
+
+        if (!enabled || levelAccess == null || registryAccess == null) {
+            return false;
+        }
+
+        try {
+            final WorldInfo worldInfo = MCHelper.createWorldInfo(registryAccess, levelAccess);
+            final List<java.nio.file.Path> dimensionPaths = Arrays.stream(worldInfo.levels())
+                    .map(WorldInfo.DimensionInfo::path)
+                    .collect(Collectors.toList());
+
+            return CesiumMod.worldNeedsConversion(worldInfo.root(), dimensionPaths);
+        } catch (final Throwable undecidable) {
+            return false; // runAutoConvert / the open guard will report the actual problem
+        }
     }
 
     /**
@@ -160,7 +238,19 @@ public class MixinMain {
                 .map(WorldInfo.DimensionInfo::path)
                 .collect(Collectors.toList());
 
-        if (!CesiumMod.worldNeedsConversion(worldInfo.root(), dimensionPaths)) {
+        final boolean needsConversion;
+
+        try {
+            needsConversion = CesiumMod.worldNeedsConversion(worldInfo.root(), dimensionPaths);
+        } catch (final Throwable failure) {
+            // Without this, an inspection failure escaped into Main.main's catch-all and exited 0 (like the
+            // createWorldInfo failure handled above), even though auto_convert could not decide what to do.
+            LOGGER.error("Could not inspect whether the world needs auto_convert; refusing to start on an "
+                    + "unknown world state. Fix the reported problem and retry.", failure);
+            throw cesium$exitAfterRefusal("Could not inspect whether the world needs auto_convert; refusing to start on an unknown world state.");
+        }
+
+        if (!needsConversion) {
             return; // Fully converted (or brand new): nothing to do, the normal open path takes over.
         }
 
@@ -229,40 +319,10 @@ public class MixinMain {
         return CesiumMod.normalOpenRefusal(worldInfo.root(), "players");
     }
 
-    @Inject(
-            method = "main",
-            at = @At(
-                    value = "INVOKE_ASSIGN",
-                    target = "Lnet/minecraft/core/LayeredRegistryAccess;compositeAccess()Lnet/minecraft/core/RegistryAccess$Frozen;"
-            )
-    )
-    private static void cesium$refuseRecreateRegionFiles(
-            final String[] strings, final CallbackInfo ci, final @Local OptionSet optionSet,
-            final @Local LevelStorageSource.LevelStorageAccess levelAccess
-    ) {
-        // --recreateRegionFiles cannot work on a Cesium world: the upgrader writes through a storage worker that
-        // Cesium does not take over, so the datafixer output lands in a temporary region directory and is deleted
-        // on close. Main.forceUpgrade only waits for isFinished() and never inspects the status, so without this
-        // check the server would start normally after an upgrade that changed nothing at all.
-        // JOptSimple's has(String) resolves abbreviations (--forceUpgr) and single-dash long options
-        // (-forceUpgrade) exactly like the parser did; comparing the raw String[] missed those spellings.
-        // Vanilla runs forceUpgrade when EITHER option is present (verified in Main.main bytecode), so
-        // --recreateRegionFiles alone is an upgrade run too and must get the same clear refusal on a Cesium world.
-        if (optionSet == null || levelAccess == null || !optionSet.has("recreateRegionFiles")) {
-            return;
-        }
-
-        if (!CesiumMod.isCesiumWorld(levelAccess)) {
-            return;
-        }
-
-        LOGGER.error("Refusing to start: --recreateRegionFiles is not supported on a Cesium world. The upgraded "
-                + "data would be written to a temporary region directory and then discarded, so the world would "
-                + "keep its old data while the command reported success. Run --forceUpgrade without "
-                + "--recreateRegionFiles instead.");
-
-        throw cesium$exitAfterRefusal("Refusing to start: --recreateRegionFiles is not supported on a Cesium world.");
-    }
+    // R71: the --recreateRegionFiles refusal is folded into doConvert (fixed order) instead of being a second
+    // injector at the same compositeAccess injection point. That made auto_convert/--cesiumConvertTo cesium run
+    // before the refusal and modify a pure Anvil world only to fail with "Nothing was changed".
+    // JOptSimple's has(String) resolves abbreviations and single-dash long options, so optionSet.has is used.
 
     /**
      * {@code LevelStorageSource.validateAndCreateAccess} acquires {@code session.lock} and opens the world

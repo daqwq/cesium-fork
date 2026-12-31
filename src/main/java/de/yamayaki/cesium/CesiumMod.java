@@ -31,8 +31,10 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -312,10 +314,10 @@ public class CesiumMod implements ModInitializer {
             // Reading from a conversion source must never create anything: an empty source database enumerates
             // zero records, so the conversion would "succeed" while exporting nothing (and the new empty file
             // would later hide the real database from the normal-open guard).
-            if (mode == OpenMode.CONVERSION_SOURCE && !Files.exists(dbFile)) {
+            if (mode == OpenMode.CONVERSION_SOURCE && !FileHelper.existsStrict(dbFile)) {
                 final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
 
-                if (Files.exists(otherFile)) {
+                if (FileHelper.existsStrict(otherFile)) {
                     throw new IllegalStateException(formatMismatchMessage(dbFile, otherFile));
                 }
 
@@ -331,7 +333,7 @@ public class CesiumMod implements ModInitializer {
             if (mode == OpenMode.CONVERSION_TARGET) {
                 final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
 
-                if (Files.exists(otherFile)) {
+                if (FileHelper.existsStrict(otherFile)) {
                     throw new IllegalStateException("Found " + otherFile.getFileName()
                             + " but the current config selects " + dbFile.getFileName()
                             + ". A conversion would create the new format next to the old one and silently "
@@ -430,15 +432,23 @@ public class CesiumMod implements ModInitializer {
     private static @Nullable Refusal openRefusal(final Path dbBasePath, final String dbName) {
         final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
 
-        if (Files.exists(conversionMarker(dbFile))) {
+        if (FileHelper.existsStrict(conversionMarker(dbFile))) {
             return new Refusal(RefusalKind.IN_PROGRESS, dbFile, null);
         }
 
-        if (Files.exists(dbFile)) {
+        if (FileHelper.existsStrict(dbFile)) {
             // Older releases did not leave a marker. A first conversion killed before its initial commit still
             // produced a perfectly valid empty LMDB file; existence alone therefore is not proof of conversion.
             // Inspect only when vanilla data is still next to it, and never on every healthy open unnecessarily.
             if (hasVanillaAnvilData(dbBasePath, dbName) && databaseHasNoCommittedRecord(dbFile)) {
+                // A completed conversion that skipped every record (all source files unreadable) also leaves an
+                // empty database and no marker, but writes a non-empty skipped-record manifest. The manifest is
+                // the proof that conversion finished and the Anvil source was intentionally preserved; refusing
+                // here locked such dimensions out with no way forward. Check it before the player-only exemption.
+                if (hasCompletedSkippedManifest(dbFile)) {
+                    return null;
+                }
+
                 // An empty PLAYER database is only suspicious when the world was not converted either. A
                 // conversion skips a player whose .dat cannot be read, so an empty players.db next to leftover
                 // .dat files is a legitimate outcome; refusing it left the user with no way forward (running the
@@ -455,7 +465,7 @@ public class CesiumMod implements ModInitializer {
 
         final Path otherFile = dbBasePath.resolve(otherDbFileName(dbName));
 
-        if (Files.exists(otherFile)) {
+        if (FileHelper.existsStrict(otherFile)) {
             return new Refusal(RefusalKind.MISMATCH, dbFile, otherFile);
         }
 
@@ -464,6 +474,41 @@ public class CesiumMod implements ModInitializer {
         }
 
         return null;
+    }
+
+    /**
+     * Whether a non-empty, readable skipped-record manifest exists next to dbFile. Its presence without the
+     * .converting marker (the marker is checked earlier) proves a conversion finished while retaining Anvil
+     * source data it could not read; an empty database in that state is legitimate and safe to open (vanilla
+     * regenerates unreadable records). Inspection failures keep the conservative EMPTY_LEFTOVER refusal.
+     */
+    private static boolean hasCompletedSkippedManifest(final Path dbFile) {
+        final Path manifest = dbFile.resolveSibling(dbFile.getFileName() + ".skipped");
+
+        try {
+            final BasicFileAttributes attributes = Files.readAttributes(manifest, BasicFileAttributes.class);
+
+            if (!attributes.isRegularFile() || attributes.size() == 0L) {
+                return false;
+            }
+
+            for (final String line : Files.readAllLines(manifest, StandardCharsets.UTF_8)) {
+                final String trimmed = line.trim();
+
+                if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                    return true;
+                }
+            }
+
+            return false;
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException | RuntimeException unreadable) {
+            LOGGER.warn("Could not inspect the skipped-record manifest {}; keeping the EMPTY_LEFTOVER refusal",
+                    manifest, unreadable);
+
+            return false;
+        }
     }
 
     /**
@@ -804,11 +849,11 @@ public class CesiumMod implements ModInitializer {
     }
 
     private static boolean needsFreshDatabase(final Path dbBasePath, final String dbName) {
-        if (Files.exists(conversionMarker(dbBasePath.resolve(dbFileName(dbName))))) {
+        if (FileHelper.existsStrict(conversionMarker(dbBasePath.resolve(dbFileName(dbName))))) {
             return true; // A previous conversion was interrupted; resume it instead of opening the partial world.
         }
 
-        if (Files.exists(dbBasePath.resolve(dbFileName(dbName)))) {
+        if (FileHelper.existsStrict(dbBasePath.resolve(dbFileName(dbName)))) {
             // The legacy empty-leftover case has no marker either. Auto-convert may resume it; a partial database
             // with at least one record is left alone unless a newer conversion has a marker.
             return hasVanillaAnvilData(dbBasePath, dbName)
@@ -818,7 +863,7 @@ public class CesiumMod implements ModInitializer {
         // The other compression format being present is a config mismatch, not an unconverted world: the open
         // guard refuses it with its own message, and auto-converting here would silently create the configured
         // format next to it instead of letting the user decide.
-        if (Files.exists(dbBasePath.resolve(otherDbFileName(dbName)))) {
+        if (FileHelper.existsStrict(dbBasePath.resolve(otherDbFileName(dbName)))) {
             return false;
         }
 
@@ -847,19 +892,33 @@ public class CesiumMod implements ModInitializer {
     }
 
     private static boolean hasFileWithExtension(final Path directory, final String extension) {
-        if (!Files.isDirectory(directory)) {
+        final BasicFileAttributes attributes;
+
+        try {
+            attributes = Files.readAttributes(directory, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            // An existing but unreadable vanilla-data directory must not be mistaken for a fresh world: creating
+            // an empty Cesium database there hides all real Anvil data. Assume vanilla data may exist so the open
+            // guard refuses (or auto_convert attempts a conversion, which will fail without pretending success).
+            LOGGER.warn("Could not inspect {} for vanilla data; assuming it may contain vanilla data so the world is "
+                    + "not opened as a fresh database", directory, unreadable);
+
+            return true;
+        }
+
+        if (!attributes.isDirectory()) {
             return false;
         }
 
         try (final var files = Files.list(directory)) {
             return files.anyMatch(file -> file.getFileName().toString().endsWith(extension));
         } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
-            // When the directory cannot be read we cannot prove the store is unconverted; opening (and creating
-            // the database) stays allowed rather than breaking a world we do not understand. Files.list reports
-            // iteration errors as unchecked DirectoryIteratorException/UncheckedIOException, so catch those too.
-            LOGGER.warn("Could not inspect {} for vanilla data; continuing with a fresh database", directory, e);
+            LOGGER.warn("Could not list {} for vanilla data; assuming it may contain vanilla data so the world is "
+                    + "not opened as a fresh database", directory, e);
 
-            return false;
+            return true;
         }
     }
 
@@ -999,7 +1058,7 @@ public class CesiumMod implements ModInitializer {
      */
     public static void markConversionStarted(final @NotNull Path dbFile) {
         final Path marker = conversionMarker(dbFile);
-        final boolean markerExistedBefore = Files.exists(marker);
+        final boolean markerExistedBefore = FileHelper.existsStrict(marker);
 
         try {
             // The dimension directory may not exist yet: a datapack dimension that has never been generated has
@@ -1166,14 +1225,27 @@ public class CesiumMod implements ModInitializer {
         }
 
         final Path dimensions = worldRoot.resolve("dimensions");
+        final BasicFileAttributes attributes;
 
-        if (!Files.isDirectory(dimensions)) {
+        try {
+            attributes = Files.readAttributes(dimensions, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            // Cannot inspect the dimensions folder: assume the world was converted so an empty player database
+            // keeps its exemption and a stale .dat_old backup is never resurrected on an undecidable state.
+            LOGGER.warn("Could not inspect {} for Cesium dimensions; assuming the world was converted", dimensions, unreadable);
+
+            return true;
+        }
+
+        if (!attributes.isDirectory()) {
             return false;
         }
 
         try (final var files = Files.walk(dimensions, MAX_DIMENSION_DEPTH)) {
             final boolean converted = files
-                    .filter(Files::isRegularFile)
+                    .filter(FileHelper::isRegularFileStrict)
                     .anyMatch(file -> {
                         final String name = file.getFileName().toString();
 
@@ -1184,14 +1256,17 @@ public class CesiumMod implements ModInitializer {
                         // A database that still carries its incomplete-conversion marker is not proof of a
                         // completed conversion: treating it as one let an empty players.db bypass the
                         // EMPTY_LEFTOVER refusal while the chunk database was still half converted.
-                        return !Files.exists(file.resolveSibling(name + ".converting"));
+                        return !FileHelper.existsStrict(file.resolveSibling(name + ".converting"));
                     });
 
             if (converted) {
                 return true;
             }
         } catch (final IOException | UncheckedIOException | DirectoryIteratorException unreadable) {
-            LOGGER.debug("Could not look for dimension databases under {}", dimensions, unreadable);
+            LOGGER.warn("Could not look for dimension databases under {}; assuming the world was converted",
+                    dimensions, unreadable);
+
+            return true;
         }
 
         return false;

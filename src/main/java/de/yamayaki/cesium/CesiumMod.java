@@ -999,6 +999,7 @@ public class CesiumMod implements ModInitializer {
      */
     public static void markConversionStarted(final @NotNull Path dbFile) {
         final Path marker = conversionMarker(dbFile);
+        final boolean markerExistedBefore = Files.exists(marker);
 
         try {
             // The dimension directory may not exist yet: a datapack dimension that has never been generated has
@@ -1039,6 +1040,21 @@ public class CesiumMod implements ModInitializer {
                 }
             }
         } catch (final IOException failure) {
+            // The marker may already exist as a zero-length file when write/force failed. If this attempt created
+            // it, leaving it behind would lock the world as IN_PROGRESS even though the target was never opened;
+            // remove only a freshly created marker, never a pre-existing conversion marker.
+            if (!markerExistedBefore) {
+                try {
+                    Files.deleteIfExists(marker);
+                } catch (final IOException cleanupFailure) {
+                    try {
+                        failure.addSuppressed(cleanupFailure);
+                    } catch (final Throwable ignored) {
+                        // Reporting the original marker failure must never fail on bookkeeping.
+                    }
+                }
+            }
+
             throw new RuntimeException("Could not create the conversion marker " + marker
                     + "; refusing to convert without it (the open guard could not prove the result is complete)",
                     failure);
@@ -1124,7 +1140,14 @@ public class CesiumMod implements ModInitializer {
                 try {
                     env.close();
                 } catch (final Throwable closeFailure) {
-                    LOGGER.debug("Could not close the read-only inspection of {}", dbFile, closeFailure);
+                    // Unlike LMDBInstance.close() this inspection env has no retry/teardown tracking. Continuing
+                    // after env.close() failed leaves the file memory-mapped on Windows, so the subsequent real
+                    // open fails with ERROR_USER_MAPPED_FILE; surface a clear refusal/retry message instead.
+                    LOGGER.error("Could not close the read-only inspection environment of {}; its file may stay mapped",
+                            dbFile, closeFailure);
+                    throw new IllegalStateException("Could not close the read-only inspection of " + dbFile
+                            + " after checking whether it is empty; refusing to open it while its mapping may still be active. "
+                            + "Restart the game/server and try again.", closeFailure);
                 }
             }
         }

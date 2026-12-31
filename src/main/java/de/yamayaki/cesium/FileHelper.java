@@ -5,10 +5,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -75,10 +78,28 @@ public class FileHelper {
         return Files.walk(searchPath, 1)
                 // Only regular files are data candidates; directories are containers and the Cesium
                 // databases themselves are not part of the Anvil layout that is being enumerated.
-                .filter(Files::isRegularFile)
+                // Files.isRegularFile silently returns false on access/attribute errors, which dropped an
+                // existing-but-unreadable record from the conversion source without recording a skipped key;
+                // isRegularFileStrict distinguishes genuine absence from inspection failures.
+                .filter(FileHelper::isRegularFileStrict)
                 .filter(path -> !path.getFileName().toString().endsWith(".db"))
                 .filter(path -> __matchesAllOf(path, rules))
                 .map(pathMapper::mapTo);
+    }
+
+    /**
+     * Strict replacement for {@code Files.isRegularFile}: only {@code NoSuchFileException} means "not a
+     * regular file"; access-control and attribute-read failures propagate so callers fail closed instead of
+     * silently treating an unreadable player/region file as absent.
+     */
+    private static boolean isRegularFileStrict(final @NotNull Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class).isRegularFile();
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            throw new UncheckedIOException("Could not inspect file attributes of " + path, unreadable);
+        }
     }
 
     private static boolean __matchesAllOf(final @NotNull Path path, final @NotNull Rule... rules) {

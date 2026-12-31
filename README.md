@@ -1,6 +1,6 @@
 # Cesium Fork — Minecraft 26.1.1 (Fabric)
 
-本分支 `mc/26.1.1` 包含 `cesium-fork` 的 Minecraft 26.1.1 源码（模组版本 `0.3.23+26.1.1`）。
+本分支 `mc/26.1.1` 包含 `cesium-fork` 的 Minecraft 26.1.1 源码（模组版本 `0.3.24+26.1.1`）。
 
 - 使用说明：[USAGE.md](USAGE.md)
 - 变更与发行说明：[CHANGELOG.md](CHANGELOG.md) / [RELEASE-NOTES.md](RELEASE-NOTES.md)

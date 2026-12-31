@@ -1,6 +1,7 @@
 package de.yamayaki.cesium.maintenance.tasks;
 
 import de.yamayaki.cesium.CesiumMod;
+import de.yamayaki.cesium.FileHelper;
 import de.yamayaki.cesium.MCHelper;
 import de.yamayaki.cesium.common.Throwables;
 import de.yamayaki.cesium.maintenance.AbstractTask;
@@ -85,8 +86,8 @@ public class DatabaseConvert extends AbstractTask {
         final long skippedBefore = this.conversionContext.skippedRecords();
         final Path dbFile = storagePath.resolve(CesiumMod.dbFileName("players"));
         final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
-        final boolean markerExistedBefore = Files.exists(markerFile);
-        final boolean databaseExistedBefore = Files.exists(dbFile);
+        final boolean markerExistedBefore = FileHelper.existsStrict(markerFile);
+        final boolean databaseExistedBefore = FileHelper.existsStrict(dbFile);
 
         if (this.task == Task.TO_CESIUM) {
             // Created before opening the target database, so a kill before the first commit can not look like a
@@ -204,8 +205,8 @@ public class DatabaseConvert extends AbstractTask {
         final Path markerFile = dbFile.resolveSibling(dbFile.getFileName() + ".converting");
         // Snapshot BEFORE markConversionStarted writes a fresh marker, otherwise a marker we just created
         // looks pre-existing and would never be cleaned up if target opening fails.
-        final boolean markerExistedBefore = Files.exists(markerFile);
-        final boolean databaseExistedBefore = Files.exists(dbFile);
+        final boolean markerExistedBefore = FileHelper.existsStrict(markerFile);
+        final boolean databaseExistedBefore = FileHelper.existsStrict(dbFile);
 
         if (this.task == Task.TO_CESIUM) {
             CesiumMod.markConversionStarted(dbFile);
@@ -307,7 +308,7 @@ public class DatabaseConvert extends AbstractTask {
         for (final Path sourceDb : sourceDatabases) {
             final Path marker = sourceDb.resolveSibling(sourceDb.getFileName() + ".converting");
 
-            if (Files.exists(marker)) {
+            if (FileHelper.existsStrict(marker)) {
                 throw new IllegalStateException("Refusing Cesium -> Anvil export: the Cesium source database "
                         + sourceDb + " still has its incomplete-conversion marker (" + marker.getFileName()
                         + "). Exporting it would mirror an incomplete source and could delete Anvil records "
@@ -448,7 +449,7 @@ public class DatabaseConvert extends AbstractTask {
         // The target was never opened. If this run did not create the database file either (it did not exist
         // before and still does not exist), the freshly created marker is an orphan. A pre-existing database that
         // was never opened or modified is also untouched, so the marker must not lock it out.
-        if (!databaseExistedBefore && Files.exists(dbFile)) {
+        if (!databaseExistedBefore && FileHelper.existsStrict(dbFile)) {
             return;
         }
 

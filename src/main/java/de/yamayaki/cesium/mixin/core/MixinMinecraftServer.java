@@ -4,6 +4,8 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSource;
+import de.yamayaki.cesium.common.ServerLevelLifecycle;
+import de.yamayaki.cesium.common.Throwables;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -72,6 +74,42 @@ public abstract class MixinMinecraftServer {
                 LOGGER.error("A periodic Cesium flush failed; its changes stay staged and will be retried", throwable);
             }
         });
+    }
+
+    /**
+     * Tracks databases opened while ServerLevel constructors run. If createLevels fails after one or more
+     * databases were opened, vanilla never closes the half-constructed levels (they are not in levels yet),
+     * leaving their LMDB environments mapped and maintenance blocked until process exit.
+     */
+    @WrapMethod(method = "createLevels")
+    private void cesium$wrapCreateLevels(final Operation<Void> original) {
+        ServerLevelLifecycle.begin();
+
+        try {
+            original.call();
+            ServerLevelLifecycle.finishSuccess();
+        } catch (final Throwable failure) {
+            final Throwable cleanupFailure = ServerLevelLifecycle.closeOnFailure();
+
+            if (cleanupFailure != null) {
+                Throwables.addSuppressedQuietly(failure, cleanupFailure);
+            }
+
+            throw cesium$rethrow(failure);
+        }
+    }
+
+    @Unique
+    private static RuntimeException cesium$rethrow(final Throwable failure) {
+        if (failure instanceof RuntimeException runtimeFailure) {
+            return runtimeFailure;
+        }
+
+        if (failure instanceof Error error) {
+            throw error;
+        }
+
+        return new RuntimeException(failure);
     }
 
     @Unique

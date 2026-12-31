@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import de.yamayaki.cesium.CesiumMod;
+import de.yamayaki.cesium.FileHelper;
 import de.yamayaki.cesium.accessor.DatabaseActions;
 import de.yamayaki.cesium.accessor.DatabaseSetter;
 import de.yamayaki.cesium.accessor.SpecificationSetter;
@@ -145,8 +146,8 @@ public abstract class MixinWorldUpgrader {
         for (final String dbName : new String[]{CesiumMod.dbFileName("chunks"), CesiumMod.otherDbFileName("chunks")}) {
             final Path dbFile = dimensionPath.resolve(dbName);
 
-            if (Files.exists(dbFile)
-                    || Files.exists(dbFile.resolveSibling(dbFile.getFileName() + ".converting"))) {
+            if (FileHelper.existsStrict(dbFile)
+                    || FileHelper.existsStrict(dbFile.resolveSibling(dbFile.getFileName() + ".converting"))) {
                 return true;
             }
         }

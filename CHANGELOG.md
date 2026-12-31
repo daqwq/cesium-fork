@@ -1,50 +1,51 @@
 # Changelog（Cesium 26.4 / 26.4.1 移植修复版）
 
-## 0.3.25+26.4（2026-12-31，R71）
+## 0.3.25+26.4.1（2026-12-31，R71）
 
-- 版本号由 `0.3.24+26.4` 更新为 `0.3.25+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.24+26.4.1` 更新为 `0.3.25+26.4.1`（内容更新自动升版）。
 - ① 全跳过维度空库豁免：完成转换后因所有源记录不可读而留下的空数据库（无 .converting 标记且旁有非空有效 .skipped 清单）不再被判 EMPTY_LEFTOVER 锁死；② --recreateRegionFiles 顺序修复：当 auto_convert 或 --cesiumConvertTo cesium 将执行 Cesium 转换时，在任何世界修改前直接拒绝 --recreateRegionFiles（不再先把原版世界转成 Cesium 才报 “Nothing was changed”）；auto_convert 的 worldNeedsConversion 检查失败显式 exit 1；③ ServerLevel 构造异常清理：新增 ServerLevelLifecycle 并在 MinecraftServer.createLevels 上以 WrapMethod 追踪，任一 ServerLevel 构造失败时关闭本轮已打开的全部世界 LMDB（不再泄漏映射/长期锁住维护守卫）；④ 守卫属性检查 fail-closed：新增 FileHelper.existsStrict 并用于转换标记/异格式库/数据库/升级器判定、DatabaseConvert 标记快照与空源护栏、DatabaseCompact 源库与异格式库（readAttributes，不可 stat/非普通文件不再静默跳过报成功）、hasFileWithExtension 不可读目录按“可能存在原版数据”拒绝创建空库、worldHasCesiumData 严格判定并在检查失败时假定已转换；⑤ Anvil 玩家导出 writeAtomically 对临时文件 FileChannel.force(true)，原子移动后父目录 best-effort fsync；⑥ NbtData/JsonData.get 遇非普通路径抛出读取错误（不再返回 null 被当成无记录）；⑦ ZSTD 无内容大小帧解码达到 256 MiB 上限时不再分配 MAX+1 或二次整包复制。
 
-## 0.3.24+26.4（2026-12-31，R70）
+## 0.3.24+26.4.1（2026-12-31，R70）
 
-- 版本号由 `0.3.23+26.4` 更新为 `0.3.24+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.23+26.4.1` 更新为 `0.3.24+26.4.1`（内容更新自动升版）。
 - ① Anvil/FileHelper 文件属性判定 fail-closed：转换源改用 readAttributes（仅 NoSuchFileException 视为缺失），访问权限/属性读取失败不再静默当作不存在，跳过记录会写入清单保护原始 Anvil 记录；Anvil 空区域/残留临时文件清理扫描同时捕获 DirectoryIteratorException/UncheckedIOException，不再因目录迭代错误使已完成导出失败；② 跳过记录清单耐久性：写回临时文件改用 FileChannel.force(true) 后再原子移动并对父目录 best-effort fsync，避免掉电后清单缺失导致后续 MIRROR 误删受保护记录；③ 转换标记：markConversionStarted 在写入/force 失败时清理本次新建的孤儿 .converting 标记（保留原本已存在的标记）；④ CesiumConfig：既有文件判断改用 readAttributes，属性读取失败或非普通文件按 unreadable 处理、原文件保持不动，不再因 Files.isRegularFile 静默 false 而用默认配置覆盖用户配置；⑤ 服务端生命周期：MinecraftServer.stopServer 改用 WrapMethod，在 finally 中始终关闭 Cesium-Async-Save 执行器，stopServer 中途抛异常也不再泄漏线程/保存任务；⑥ CLI 拒绝路径：所有 System.exit(1) 分支统一在 exit 后再抛出 IllegalStateException，嵌入 JVM 中 exit 被抑制时不会继续启动半转换/被拒绝世界，转换失败也不会再继续打印成功；⑦ 维护界面：ESC 与 tick 的终态检查一致，失败或跳过记录>0 时停留等待确认，不再绕过确认并以成功关闭界面；⑧ 只读检查环境：databaseHasNoCommittedRecord 的 env.close 失败不再仅 debug 吞掉，改为抛出明确拒绝，避免残留 LMDB 映射导致后续真实打开报 ERROR_USER_MAPPED_FILE。
 
-## 0.3.23+26.4（2026-12-31，R69）
+## 0.3.23+26.4.1（2026-12-31，R69）
 
-- 版本号由 `0.3.22+26.4` 更新为 `0.3.23+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.22+26.4.1` 更新为 `0.3.23+26.4.1`（内容更新自动升版）。
 - ① 世界升级安全：WorldUpgrader 一次优化中若任一维度 init/upgrade 失败，通过 UpgraderLifecycle 关闭本轮所有已初始化升级器，避免 LMDB 环境与 IOWorker 泄漏、维护守卫长期占用世界；升级器关闭后校验 teardownComplete，环境未干净关闭不再报告成功；② 转换清单与清理：跳过记录清单存在但为目录/不可读/悬空链接/仅空白或零字节时 fail-closed（不再因 Files.isRegularFile 静默当作无清单而删掉受保护 Anvil 记录）；转换阶段 finally 仅在目标已打开时合并/写入清单，清单错误不再覆盖原始转换失败且不跳过孤儿 .converting 标记清理与上下文清理；TO_ANVIL 空源护栏对 Anvil 目标仅计数、不清理 .tmp；③ 配置鲁棒性：配置改为整文件读取后解析（中途读错误不再被 Gson 包成 JsonIOException 而误隔离），解析期任何 RuntimeException（如超范围/小数 zstd_compression_level 的 NumberFormatException）均隔离为 .broken 并回退默认；写回前对临时文件 fsync（父目录 best-effort），内容未变化时跳过重写；④ 维护界面：Cancel/ESC 在任务已完成时不再把成功任务改为 cancelled/失败或覆盖状态；工作界面显示失败时取消已启动任务，避免后台隐形运行；⑤ 存储与 IO：LMDB nativeStepStartMillis 改深度计数并覆盖 prepareCommit/prepareTransaction/addChanges/commit/growMap 全程与整个 close teardown（防大批次提交被误判卡死，也防并发 flush 清除关闭标记）；IOWorker 关闭读日志对 null databaseSpec 判空（R68 回归）；普通 IOWorker 与 C2ME 写路径遵守 SharedConstants.DEBUG_DONT_SAVE_WORLD；CompoundTagSerializer.scan 与 deserialize/C2ME parseRaw 一致拒绝 NBT 尾部多余字节；⑥ 守卫与 CLI：CesiumMod 懒加载 Files.list/Files.walk 捕获 UncheckedIOException/DirectoryIteratorException，不可读目录不再使世界打开预检崩溃；转换标记父目录 force(true) 同时捕获 RuntimeException（NonWritableChannelException）；forceUpgrade 在 System.exit 被抑制时仍抛错拒绝启动，CLI 转换进度循环被中断时不再忙等（恢复中断标志）。
 
-## 0.3.22+26.4（2026-12-30，R68）
+## 0.3.22+26.4.1（2026-12-30，R68）
 
-- 版本号由 `0.3.21+26.4` 更新为 `0.3.22+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.21+26.4.1` 更新为 `0.3.22+26.4.1`（内容更新自动升版）。
 - ① 任务级转换状态隔离：DatabaseConvert 使用独立 ConversionContext（跳过记录计数/清单/MIRROR 保护集），并安装到工作线程与每个并发拷贝线程，两个不同世界的维护任务并发时不再互相污染跳过清单与 MIRROR 保护键；② 跳过记录清单读取/写入失败改为 fail-closed：空/截断或不可读的 .skipped 直接阻止转换/导出，写清单失败使转换失败并保留 .converting 标记（仍容忍单行格式错误以兼容既有行为）；③ getTargetRecordForFill 只把 CorruptDataException 当作缺失，意外 RuntimeException 不再被吞并覆盖目标记录；④ KVDatabase.getStagedValue/scanStaged 在数据库已关闭后不再返回残留 staged 值；⑤ CesiumMod.worldHasCesiumData 忽略仍带 .converting 标记的库并改为流式匹配；openWorldDBExclusive 拒绝在 live/未完成 teardown 实例存在时打开同一文件；⑥ MixinMain 的 auto_convert 世界信息检查失败时明确报错并 exit 1（不再被 Main.main 吞成 exit 0）；⑦ MixinIOWorker 的 database/spec 字段改 volatile 并给读取/扫描补 spec 判空，消除挂载窗口 NPE；⑧ C2ME parseRaw 与普通序列化路径一致地拒绝 NBT 尾部多余字节。
 
-## 0.3.21+26.4（2026-12-30，R67）
+## 0.3.21+26.4.1（2026-12-30，R67）
 
-- 版本号由 `0.3.20+26.4` 更新为 `0.3.21+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.20+26.4.1` 更新为 `0.3.21+26.4.1`（内容更新自动升版）。
 - ① 修复未转换的 Anvil 世界运行原版世界优化/升级（客户端 Optimize World / RegionStorageUpgrader）被 Cesium 升级器劫持：无 Cesium 数据库的维度交还原版处理（不再因 ANVIL_UNCONVERTED 拒绝打开或创建空 chunks.db，也不再在 flush 时 NPE），仅对有 Cesium 库的维度拒绝 --recreateRegionFiles；② --recreateRegionFiles 单独使用按原版规则同样视为升级运行：Cesium 世界在 CLI 预检即明确拒绝（exit 1），打开失败也返回非零；③ 转换批次刷盘阈值修复：不再要求 16,384 同时整除 CPU 核数，6/10/12/24 核机器也能每个 16,384 条批量刷盘（内存上限与强杀最多丢一批的承诺生效）；④ 转换数据安全加固：.converting 标记写入 FileChannel force 落盘；预存健康库被打开前拒绝（如 M1 格式冲突）时不再遗留孤儿标记锁死世界；跳过记录清单改为临时文件+原子替换；⑤ 未转换原版数据检测覆盖全部子库（region/poi/entities 的 .mca 与 data/stats/advancements 的 .dat/.json），半关闭的 LMDB 实例仍视为占用，防止维护任务在其 final flush 期间重复打开同一文件；⑥ 玩家统计 UUID 改由 PlayerList 的 stats map 键显式传入，修复旧版玩家名统计文件迁移失败时统计永不加载/保存；玩家数据库改在 stopServer finally 中关闭，异常关服也不泄漏映射或丢最后保存；⑦ 普通 IOWorker 写入被关闭封口拒绝时以 IOException 让 store future 失败（不再假成功）；旧 RegionFileStorage 关闭失败也清空引用，防回退写 Anvil；⑧ C2ME 兼容层：读/扫描链调度失败时 future 不再永久悬挂；synchronize 对失败写入在刷盘后如实失败，close 对失败写入记录警告；⑨ 其它：CesiumConfig 读取失败（文件锁定/权限）改为告警并使用默认值且不覆盖原文件；客户端拒开页返回调用方 onExit 保留世界列表状态；维护结果屏取消+跳过不再显示“已完成”，ESC 正确回报结果；Compact 在环境未干净关闭时不再替换原库；zstd 8 字节全 0xFF 内容大小被拒绝；导出的 .dat.tmp/.json.tmp 下次 Cesium → Anvil 导出时自动清理（文档同步）。
 
-## 0.3.20+26.4（2026-12-30，R66）
+## 0.3.20+26.4.1（2026-12-30，R66）
 
-- 版本号由 `0.3.19+26.4` 更新为 `0.3.20+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.19+26.4.1` 更新为 `0.3.20+26.4.1`（内容更新自动升版）。
 - ① Cesium → Anvil 导出现在拒绝带 `.converting` 未完成转换标记的 Cesium 源库，避免把未转换完整的子集镜像到原版文件并删去尚未导入的数据；② 普通（无 C2ME）`IOWorker` 区块/POI/实体与玩家背包/统计/进度的 `getValue`/`scan` 读取也会先返回待提交 staged 数据，避免异步提交滞后时回档；③ LMDB map 扩容改为几何增长（至少 +max(resizeStep, 25% map, 4MiB)），修复压缩后小 map 单大批次撞 64 步扩容上限失败；④ C2ME 同装写入改为按区块位置的独立 FIFO 队列，慢序列化 future 不再阻塞同 worker 其它区块，`setRawChunkData(Future)` 不再 `.join()` 阻塞，关闭时封闭新写入并排空全部位置队列再刷盘，已拒绝写入以异常 future 报告而非假成功，`loadAsync` 回调不再在写链线程内联执行；⑤ `C2MEMixinPlugin` 只要求 `c2me-rewrites-chunkio`（不强制外层聚合包 `c2me` id），独立子模块安装同样受保护；⑥ 路径 canonical 解析最近存在祖先以消除未创建子目录的别名双键，`SerializingCursor` 跨线程 close 直接拒绝防读锁泄漏，`Cesium-Async-Save` 线程改为 daemon 防异常关服时 JVM 不退。
 
-## 0.3.19+26.4（2026-12-30，R65）
+## 0.3.19+26.4.1（2026-12-30，R65）
 
-- 版本号由 `0.3.18+26.4` 更新为 `0.3.19+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.18+26.4.1` 更新为 `0.3.19+26.4.1`（内容更新自动升版）。
 - C2ME 兼容层：C2ME 兼容层修复：① 同一 worker 内写入后、尚未 flush 前的 `loadAsync`/`scanChunk` 现在读取 KVDatabase 的 staged 值（含提交中的 snapshot），写后立即读不再可能拿到旧值；尚未 staging 的写入登记 in-flight 读缓存，读到就绪或失败后回退已提交值。② 关闭 `C2MEStorageVanillaInterface` 时先排空 Cesium 写入链并 `flushChanges()`，避免 C2ME 自身 close 不等待队列导致关服丢最后写入。③ C2ME 原版后端只在 database 与 spec 均挂载后才关闭，避免挂载窗口落到已关闭后端。
 - 验证：vanilla Mixin 145/146 项 0 失败；7 探针 198 断言 0 失败；无 C2ME 与同装 C2ME 服务端矩阵 7 版全过（0 `.mca`、跨重启读回、dbverify PASS）；staged 探针 11/11。
 
-## 0.3.18+26.4（2026-12-30，R64）
+## 0.3.18+26.4.1（2026-12-30，R64）
 
-- 版本号由 `0.3.17+26.4` 更新为 `0.3.18+26.4`（内容更新自动升版）。
+- 版本号由 `0.3.17+26.4.1` 更新为 `0.3.18+26.4.1`（内容更新自动升版）。
 - **C2ME-fabric 兼容**：`fabric.mod.json` 移除 `breaks: c2me`；新增可选兼容层 `cesium-c2me.mixins.json` / `C2MEMixinPlugin`，C2ME chunk-IO rewrite 接管 `IOWorker` 时读写仍路由到 Cesium LMDB 并关闭 C2ME 闲置原版 RegionFileStorage 后端，不读写 `.mca`。
 - 验证：vanilla Mixin 静态核对 0 失败；7 无头探针 198 断言（适用脚本）；无 C2ME 与同装 C2ME 服务端方块/实体跨重启持久化、0 `.mca`、dbverify PASS。
 
-## 0.3.17+26.4（2026-12-29，R58，初版）
+## 0.3.17+26.4.1（2026-12-29，R58）
 
-- 适配 Minecraft 26.4 / 26.4.1（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API；**同一个 jar 同时兼容 26.4 与 26.4.1**，两版目标类字节码签名一致）。
+- 正式目标版本为 **Minecraft 26.4.1**（编译目标 26.4.1，`fabric.mod.json` 依赖 `minecraft >=26.4 <26.5`）；**同一个 jar 同时兼容 Minecraft 26.4 与 26.4.1**，两版均已实机验证。
+- 适配 Minecraft 26.4 / 26.4.1（无混淆版本；Fabric Loader ≥ 0.20.1、Java 25、不需要 Fabric API）。
 - 26.4 接口变化修复：
   - F3 调试屏改为 DebugScreenEntry / DebugGroup 新体系（旧 `extractLines` 已不存在）：改为在 `DebugScreenOverlay.extractRenderState` 中向左侧优先组 `leftPriority`（`DebugGroupContents`）前置 Cesium 统计行（MixinExtras `@Local`），仍显示在左列顶部。
   - `ServerLevel` 构造器去掉了末尾的 `long`/`boolean` 参数；`MixinServerLevel` 的 `@Inject` 处理器签名同步更新。
@@ -53,7 +54,6 @@
   - `Screen.extractRenderState` 改为单参 `(GuiGraphicsExtractor)`（`CesiumTasksScreen` / `CesiumWorkScreen` 同步）；`AbstractWidget.visible` 变为 protected（改用 `setVisible()`）。
 - 构建：Fabric Loom 升级到 1.20.2（旧 1.20.0-alpha.31 无法解析 26.4 的 `*-mojang` 库版本）；编译目标 Minecraft 26.4.1，`fabric.mod.json` 依赖声明 `minecraft >=26.4 <26.5`。
 - 验证：Mixin 静态核对 146 项 0 失败（26.4.1 与 26.4 两份字节码）；7 个无头探针 198 断言 0 失败；26.4.1 官方服务端 9 场景 32/32；26.4 官方服务端实机兼容（auto_convert、启动、dbverify PASS）；26.4.1 真客户端 GUI 验证通过（26.4 世界进入、F3 新调试屏 Cesium 统计、编辑世界维护菜单、GUI 转换任务、中英文拒开页、26.3 世界升级打开、players.db 保存、dbverify PASS）。
-- 说明：本 `0.3.17+26.4` 为 26.4 线初版构建并保留；其版号更新版为 `26.4.1/` 目录的 `0.3.17+26.4.1`（源码逻辑与字节码一致，仅版号元数据更新并正式以 26.4.1 为目标）。
 
 ---
 

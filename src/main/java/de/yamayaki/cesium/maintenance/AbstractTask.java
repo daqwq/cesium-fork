@@ -140,11 +140,15 @@ public abstract class AbstractTask {
             this.failure.compareAndSet(null, cause);
             this.status.set(() -> CesiumText.of("cesium.status.failed", "失败：%s", describeFailure(t)));
         } finally {
-            // Deregister before the "running" flag flips: a caller that waits on running() and then opens the
-            // world must observe an empty registry, otherwise the guard below would fire for a finished task.
-            MaintenanceGuard.unregister(this);
-            MaintenanceGuard.exitTaskThread();
-            this.running.set(false);
+            // Synchronize the running flag with requestCancel(): a Cancel/ESC that arrives after the worker
+            // finished must not flip a successful task to "cancelled"/failed in the UI or overwrite its status.
+            synchronized (this) {
+                // Deregister before the "running" flag flips: a caller that waits on running() and then opens the
+                // world must observe an empty registry, otherwise the guard below would fire for a finished task.
+                MaintenanceGuard.unregister(this);
+                MaintenanceGuard.exitTaskThread();
+                this.running.set(false);
+            }
         }
     }
 
@@ -317,11 +321,19 @@ public abstract class AbstractTask {
     }
 
     private void requestCancel() {
-        if (this.cancelRequested.compareAndSet(false, true)) {
-            // When the task already failed, its reason must stay on screen - do not replace it with the
-            // cancel text.
-            if (this.failure.get() == null) {
-                this.status.set(() -> CesiumText.of("cesium.status.cancel", "正在取消任务 ..."));
+        synchronized (this) {
+            if (!this.running.get()) {
+                // The task already finished (possibly between the screen's running() check and this call): a late
+                // cancel must not turn a successful task into a cancelled/failed outcome or replace its status.
+                return;
+            }
+
+            if (this.cancelRequested.compareAndSet(false, true)) {
+                // When the task already failed, its reason must stay on screen - do not replace it with the
+                // cancel text.
+                if (this.failure.get() == null) {
+                    this.status.set(() -> CesiumText.of("cesium.status.cancel", "正在取消任务 ..."));
+                }
             }
         }
     }

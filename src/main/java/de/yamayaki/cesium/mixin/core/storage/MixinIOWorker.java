@@ -8,6 +8,7 @@ import de.yamayaki.cesium.accessor.SpecificationSetter;
 import de.yamayaki.cesium.common.DatabaseSpec;
 import de.yamayaki.cesium.common.lmdb.CorruptDataException;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
+import net.minecraft.SharedConstants;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.StreamTagVisitor;
 import net.minecraft.world.level.ChunkPos;
@@ -156,6 +157,12 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
             )
     )
     private void cesium$write(RegionFileStorage instance, ChunkPos chunkPos, CompoundTag compoundTag) throws IOException {
+        if (SharedConstants.DEBUG_DONT_SAVE_WORLD) {
+            // Vanilla RegionFileStorage.write starts with this check and discards every write in debug
+            // "don't save world" mode; the LMDB redirect bypassed it and persisted chunk mutations anyway.
+            return;
+        }
+
         if (instance == null) {
             if (this.database == null || this.databaseSpec == null || this.database.closed()) {
                 // A write after the database was closed can not be stored anywhere. Throwing lets runStore fail
@@ -190,7 +197,8 @@ public abstract class MixinIOWorker implements DatabaseSetter, SpecificationSett
     private void cesium$logClosedRead(final ChunkPos chunkPos) {
         if (!this.cesium$loggedClosedRead) {
             this.cesium$loggedClosedRead = true;
-            LOGGER.warn("Reading {} from '{}' after the database was closed; treating it as empty", chunkPos, this.databaseSpec.name());
+            LOGGER.warn("Reading {} from '{}' after the database was closed; treating it as empty", chunkPos,
+                    this.databaseSpec != null ? this.databaseSpec.name() : "?");
         }
     }
 

@@ -15,9 +15,11 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 
 public class CesiumConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(CesiumConfig.class);
@@ -187,8 +189,31 @@ public class CesiumConfig {
             boolean unreadable = false;
             String rawConfig = null;
 
-            // Load from disk or create new default instance
-            if (Files.isRegularFile(configFile)) {
+            // Load from disk or create new default instance. Do not use Files.isRegularFile here: it silently
+            // returns false on access/attribute errors, which skipped the unreadable guard below and rewrote the
+            // existing config with defaults. Distinguish only genuine absence (NoSuchFileException) from other
+            // inspection failures; an existing non-regular path is also left untouched.
+            boolean configPresent = false;
+
+            try {
+                final BasicFileAttributes attributes = Files.readAttributes(configFile, BasicFileAttributes.class);
+                configPresent = true;
+
+                if (!attributes.isRegularFile()) {
+                    LOGGER.warn("The Cesium config path {} exists but is not a regular file; using defaults in memory "
+                            + "and leaving it untouched so the user's settings are not overwritten", configFile);
+                    unreadable = true;
+                }
+            } catch (final NoSuchFileException absent) {
+                configPresent = false;
+            } catch (final IOException attributeFailure) {
+                LOGGER.warn("Could not inspect the Cesium config at {}; using defaults in memory and leaving the file "
+                        + "untouched so the user's settings are not overwritten", configFile, attributeFailure);
+                configPresent = false;
+                unreadable = true;
+            }
+
+            if (configPresent && !unreadable) {
                 try {
                     // Read the whole file first: a mid-read I/O failure then reaches the IOException handler below
                     // instead of being wrapped by Gson into a JsonIOException (a JsonParseException subclass)

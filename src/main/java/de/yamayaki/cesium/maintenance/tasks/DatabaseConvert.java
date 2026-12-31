@@ -14,6 +14,8 @@ import net.minecraft.world.level.ChunkPos;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -21,6 +23,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -624,12 +627,38 @@ public class DatabaseConvert extends AbstractTask {
         final Path temp = manifest.resolveSibling(manifest.getFileName() + ".tmp");
 
         try {
-            Files.write(temp, lines, StandardCharsets.UTF_8);
+            // Force the temp file before the atomic move. Without fsync a power loss after the rename can leave
+            // the manifest absent (or empty); a missing manifest is deliberately read as "no protected records",
+            // so that window would let a later MIRROR export delete the very Anvil records this file protects.
+            final byte[] payload = (String.join(System.lineSeparator(), lines) + System.lineSeparator())
+                    .getBytes(StandardCharsets.UTF_8);
+
+            try (final FileChannel channel = FileChannel.open(temp, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                final ByteBuffer buffer = ByteBuffer.wrap(payload);
+
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+
+                channel.force(true);
+            }
 
             try {
                 Files.move(temp, manifest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (final AtomicMoveNotSupportedException notAtomic) {
                 Files.move(temp, manifest, StandardCopyOption.REPLACE_EXISTING);
+            }
+
+            final Path parent = manifest.getParent();
+
+            if (parent != null) {
+                // Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel.
+                try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                    directory.force(true);
+                } catch (final IOException | RuntimeException ignored) {
+                    // The manifest contents themselves are already forced.
+                }
             }
         } catch (final IOException | RuntimeException failure) {
             try {

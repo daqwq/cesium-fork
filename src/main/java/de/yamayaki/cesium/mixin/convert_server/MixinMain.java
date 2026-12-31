@@ -78,6 +78,16 @@ public class MixinMain {
         cesium$refuseUnopenableWorld(levelAccess, registryAccess);
     }
 
+    /**
+     * Exits with status 1 and, if an embedding suppresses System.exit (or a security manager ignores it), throws
+     * so the caller can never fall through into starting a server on a refused/unconverted world.
+     */
+    @Unique
+    private static IllegalStateException cesium$exitAfterRefusal(final String reason) {
+        System.exit(1);
+        return new IllegalStateException(reason);
+    }
+
     @Unique
     private static void cesium$runCliConversion(
             final OptionSet optionSet, final LevelStorageSource.LevelStorageAccess levelAccess,
@@ -96,14 +106,9 @@ public class MixinMain {
                 // A wrong argument value used to escape as a raw IllegalStateException stack trace; report it
                 // like the other CLI-level errors and bail out with a non-zero status instead.
                 LOGGER.error("--cesiumConvertTo expects 'cesium' or 'anvil', but got '{}'", argument);
-                System.exit(1);
-                yield null;
+                throw cesium$exitAfterRefusal("--cesiumConvertTo expects 'cesium' or 'anvil', but got '" + argument + "'");
             }
         };
-
-        if (task == null) {
-            return; // Unreachable: System.exit above already ended the process.
-        }
 
         doWorldConversion(task, levelAccess, registryAccess);
     }
@@ -147,8 +152,7 @@ public class MixinMain {
             // (exit status 0) even though the server never started and auto_convert did not run.
             LOGGER.error("Could not inspect the world for auto_convert; refusing to start the server on an "
                     + "unknown world state. Fix the reported problem (for example level.dat/datapack) and retry.", failure);
-            System.exit(1);
-            return;
+            throw cesium$exitAfterRefusal("Could not inspect the world for auto_convert; refusing to start the server on an unknown world state.");
         }
 
         final List<java.nio.file.Path> dimensionPaths = Arrays.stream(worldInfo.levels())
@@ -203,7 +207,7 @@ public class MixinMain {
         LOGGER.error("To convert a vanilla Anvil world automatically on the next start, set \"auto_convert\" to "
                 + "true in config/cesium.json; or run the server with --cesiumConvertTo cesium: it converts the "
                 + "world during startup and then starts the server normally.");
-        System.exit(1);
+        throw cesium$exitAfterRefusal("Refusing to start the server: " + refusal);
     }
 
     /** The first reason the server's open guard would refuse this world, or {@code null} when it may start. */
@@ -256,7 +260,7 @@ public class MixinMain {
                 + "keep its old data while the command reported success. Run --forceUpgrade without "
                 + "--recreateRegionFiles instead.");
 
-        System.exit(1);
+        throw cesium$exitAfterRefusal("Refusing to start: --recreateRegionFiles is not supported on a Cesium world.");
     }
 
     /**
@@ -375,9 +379,7 @@ public class MixinMain {
             // open). Report that as a one-line CLI error instead of a stack trace.
             LOGGER.error("Could not start the world conversion: {}", t.getMessage());
 
-            System.exit(1);
-
-            return;
+            throw cesium$exitAfterRefusal("Could not start the world conversion: " + t.getMessage());
         }
 
         final Logger logger = converter.logger();
@@ -410,7 +412,7 @@ public class MixinMain {
         if (converter.failed()) {
             logger.error("World conversion FAILED, the world was left partially converted!", converter.failure());
 
-            System.exit(1);
+            throw cesium$exitAfterRefusal("World conversion FAILED, the world was left partially converted!");
         }
 
         // A skip is not a failure (vanilla regenerates unreadable data too), but the run did not move everything

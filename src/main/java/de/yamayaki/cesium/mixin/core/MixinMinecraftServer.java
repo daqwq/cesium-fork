@@ -1,5 +1,7 @@
 package de.yamayaki.cesium.mixin.core;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSource;
 import net.minecraft.resources.ResourceKey;
@@ -88,9 +90,13 @@ public abstract class MixinMinecraftServer {
      * the player database is closed in the middle of stopServer (removeAll) and every level database is closed
      * when its ServerLevel closes. Waiting until TAIL used to leave a window in which the async task flushed
      * into an already closed environment.
+     * <p>
+     * Wrapping the whole method (instead of HEAD/TAIL injections) also guarantees the save executor is shut
+     * down when stopServer throws before its TAIL: a TAIL injection does not run on an exceptional return,
+     * leaving one daemon Cesium-Async-Save thread per stopped integrated/dedicated server until the JVM exits.
      */
-    @Inject(method = "stopServer", at = @At("HEAD"))
-    public void cesium$joinLastSave(final CallbackInfo ci) {
+    @WrapMethod(method = "stopServer")
+    private void cesium$wrapStopServer(final Operation<Void> original) {
         if (this.saveFuture != null) {
             try {
                 this.saveFuture.join();
@@ -102,15 +108,16 @@ public abstract class MixinMinecraftServer {
         }
 
         this.saveFuture = null;
-    }
 
-    @Inject(method = "stopServer", at = @At("TAIL"))
-    public void cesium$stopThread(final CallbackInfo ci) {
-        this.saveFuture = null;
+        try {
+            original.call();
+        } finally {
+            this.saveFuture = null;
 
-        if (this.saveExecutor != null) {
-            this.saveExecutor.shutdown();
-            this.saveExecutor = null;
+            if (this.saveExecutor != null) {
+                this.saveExecutor.shutdown();
+                this.saveExecutor = null;
+            }
         }
     }
 }

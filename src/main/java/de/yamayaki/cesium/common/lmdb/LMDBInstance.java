@@ -70,6 +70,9 @@ public class LMDBInstance {
 
     /** Wall-clock start of the currently running native/teardown step (commit, map grow, env.close), or 0 when none is running. */
     private final AtomicLong nativeStepStartMillis = new AtomicLong(0);
+    /** Guarded by nativeStepLock: number of active native steps / teardowns across all threads. */
+    private final Object nativeStepLock = new Object();
+    private int nativeStepDepth = 0;
 
     /** Set once {@link #close()} claimed the teardown, so a second close becomes a no-op. */
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -219,6 +222,11 @@ public class LMDBInstance {
     private void flushChangesInternal() {
         this.lock.writeLock()
                 .lock();
+        // The liveness marker covers the WHOLE commit (prepareCommit pooling every database's pending map,
+        // prepareTransaction's txnWrite/addChanges serialisation, txn.commit and map growth). Setting it only
+        // around the native commit left prepareCommit/addChanges unmarked; a large batch that took longer than
+        // CLOSE_WAIT_MILLIS with a frozen heartbeat made waitForTeardown declare a healthy close stuck.
+        this.enterNativeStep();
 
         try {
             if (this.env.isClosed()) {
@@ -248,12 +256,7 @@ public class LMDBInstance {
                     this.commitHeartbeat.incrementAndGet();
 
                     try (final Txn<?> txn = this.prepareTransaction()) {
-                        this.nativeStepStartMillis.set(System.currentTimeMillis());
-                        try {
-                            txn.commit();
-                        } finally {
-                            this.nativeStepStartMillis.set(0L);
-                        }
+                        txn.commit();
                         break;
                     } catch (final LmdbException l) {
                         if (l instanceof Env.MapFullException) {
@@ -261,12 +264,7 @@ public class LMDBInstance {
                                 throw new RuntimeException("Could not commit transactions: the LMDB map is still too small after " + MAX_MAP_GROW_ATTEMPTS + " growth steps", l);
                             }
 
-                            this.nativeStepStartMillis.set(System.currentTimeMillis());
-                            try {
-                                this.growMap();
-                            } finally {
-                                this.nativeStepStartMillis.set(0L);
-                            }
+                            this.growMap();
                             attempts--;
                             continue;
                         }
@@ -301,6 +299,7 @@ public class LMDBInstance {
             // the instance dirty, so the next flush (or the one in close()) still picks it up.
             this.committedChanges.set(targetGeneration);
         } finally {
+            this.exitNativeStep();
             this.lock.writeLock()
                     .unlock();
         }
@@ -367,6 +366,7 @@ public class LMDBInstance {
     public void copyTo(final Path path) {
         this.lock.writeLock()
                 .lock();
+        this.enterNativeStep();
 
         try {
             // A compact copy only contains committed data. Flushing first keeps staged changes from being
@@ -383,6 +383,7 @@ public class LMDBInstance {
                 throw new IllegalStateException("Changes were staged while the database was being copied");
             }
         } finally {
+            this.exitNativeStep();
             this.lock.writeLock()
                     .unlock();
         }
@@ -494,6 +495,26 @@ public class LMDBInstance {
         return this.nativeStepStartMillis.get();
     }
 
+    /**
+     * Marks a native step / teardown as active. Depth-counted so a flush running concurrently with (or inside)
+     * close() can never clear the closer's marker by resetting the shared value to 0 in its own finally.
+     */
+    private void enterNativeStep() {
+        synchronized (this.nativeStepLock) {
+            if (this.nativeStepDepth++ == 0) {
+                this.nativeStepStartMillis.set(System.currentTimeMillis());
+            }
+        }
+    }
+
+    private void exitNativeStep() {
+        synchronized (this.nativeStepLock) {
+            if (--this.nativeStepDepth == 0) {
+                this.nativeStepStartMillis.set(0L);
+            }
+        }
+    }
+
     public void close() {
         // Environments are shared per database file (see CesiumMod.openDB), so more than one holder may try
         // to close the same instance; only the first close flushes and dismantles it.
@@ -503,13 +524,17 @@ public class LMDBInstance {
 
         // The whole teardown runs under the write lock: a flush or a read transaction that already passed its
         // own "is it closed?" check must not touch the native environment while it is being dismantled
-        // (lmdbjava turns that into AlreadyClosedException, and it used to be a plain race).
-        this.nativeStepStartMillis.set(System.currentTimeMillis());
+        // (lmdbjava turns that into AlreadyClosedException, and it used to be a plain race). Keep the liveness
+        // marker active for the entire teardown (lock wait, final flush, env.close), and let nested/other native
+        // steps share it by depth instead of overwriting it.
+        this.enterNativeStep();
+
         try {
             this.lock.writeLock()
                     .lock();
-        } finally {
-            this.nativeStepStartMillis.set(0L);
+        } catch (final Throwable lockFailure) {
+            this.exitNativeStep();
+            throw lockFailure;
         }
 
         try {
@@ -541,28 +566,24 @@ public class LMDBInstance {
             // environment is still closed. Closing the environment is what actually releases the memory
             // mapping, which is the failure that matters (Windows then refuses to reopen or move the
             // world folder); an unclosed DBI handle alone leaves no mapped file behind.
-            this.nativeStepStartMillis.set(System.currentTimeMillis());
-            try {
-                for (final KVDatabase<?, ?> database : this.databases.values()) {
-                    try {
-                        database.close();
-                    } catch (final Throwable t) {
-                        LOGGER.warn("Failed to close a database handle while shutting down the environment", t);
-                    }
-                }
-
+            for (final KVDatabase<?, ?> database : this.databases.values()) {
                 try {
-                    this.env.close();
-                    this.teardownComplete = true;
+                    database.close();
                 } catch (final Throwable t) {
-                    LOGGER.error("Failed to close the LMDB environment; its file stays mapped until the process exits", t);
+                    LOGGER.warn("Failed to close a database handle while shutting down the environment", t);
                 }
-            } finally {
-                this.nativeStepStartMillis.set(0L);
+            }
+
+            try {
+                this.env.close();
+                this.teardownComplete = true;
+            } catch (final Throwable t) {
+                LOGGER.error("Failed to close the LMDB environment; its file stays mapped until the process exits", t);
             }
         } finally {
             this.lock.writeLock()
                     .unlock();
+            this.exitNativeStep();
         }
     }
 }

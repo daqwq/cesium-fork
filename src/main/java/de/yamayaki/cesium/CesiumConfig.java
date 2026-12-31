@@ -34,7 +34,7 @@ public class CesiumConfig {
     private Option<Boolean> zstd_use_dictionary = new Option<>(true, "使用内置训练字典可以显著提升压缩率。");
     private Option<Boolean> disable_compression = new Option<>(false, "危险！强制关闭所有压缩。关闭后使用另一种数据库文件（*.uncompressed.db），压缩与非压缩世界不能共存，切换后需要重新导入世界。");
     private Option<Boolean> force_save_after_tick = new Option<>(false, "危险！强制每个服务器 tick 后保存全部玩家与区块数据。此选项会明显降低服务器性能。");
-    private Option<Boolean> auto_convert = new Option<>(true, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次，重复启动仅补齐缺失记录。设为 false 则恢复拒绝启动并提示手动转换。");
+    private Option<Boolean> auto_convert = new Option<>(true, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次；已完成转换的部分不会被重复导入（游戏内删除的记录不会从旧的 Anvil 快照恢复），重复启动仅继续中断、为空或仍为原版的数据。设为 false 则恢复拒绝启动并提示手动转换。");
 
     public boolean logMapGrows() {
         return this.log_map_grows.value;
@@ -79,7 +79,7 @@ public class CesiumConfig {
         this.zstd_use_dictionary = orNew(this.zstd_use_dictionary, true, "使用内置训练字典可以显著提升压缩率。");
         this.disable_compression = orNew(this.disable_compression, false, "危险！强制关闭所有压缩。关闭后使用另一种数据库文件（*.uncompressed.db），压缩与非压缩世界不能共存，切换后需要重新导入世界。");
         this.force_save_after_tick = orNew(this.force_save_after_tick, false, "危险！强制每个服务器 tick 后保存全部玩家与区块数据。此选项会明显降低服务器性能。");
-        this.auto_convert = orNew(this.auto_convert, true, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次，重复启动仅补齐缺失记录。设为 false 则恢复拒绝启动并提示手动转换。");
+        this.auto_convert = orNew(this.auto_convert, true, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次；已完成转换的部分不会被重复导入（游戏内删除的记录不会从旧的 Anvil 快照恢复），重复启动仅继续中断、为空或仍为原版的数据。设为 false 则恢复拒绝启动并提示手动转换。");
         this.zstd_compression_level = orNew(this.zstd_compression_level, 8, "zstd 压缩级别（1-22）。级别越低速度越快，但压缩率也越低。");
 
         this.log_map_grows.value = orDefault(this.log_map_grows.value, false);
@@ -108,7 +108,7 @@ public class CesiumConfig {
         orComment(this.zstd_use_dictionary, "使用内置训练字典可以显著提升压缩率。");
         orComment(this.disable_compression, "危险！强制关闭所有压缩。关闭后使用另一种数据库文件（*.uncompressed.db），压缩与非压缩世界不能共存，切换后需要重新导入世界。");
         orComment(this.force_save_after_tick, "危险！强制每个服务器 tick 后保存全部玩家与区块数据。此选项会明显降低服务器性能。");
-        orComment(this.auto_convert, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次，重复启动仅补齐缺失记录。设为 false 则恢复拒绝启动并提示手动转换。");
+        orComment(this.auto_convert, "专用服务器启动时自动把仍是原版 Anvil 格式的世界转换为 Cesium（不再拒绝启动）。只自动 Anvil → Cesium 一个方向，且每个世界只完整转换一次；已完成转换的部分不会被重复导入（游戏内删除的记录不会从旧的 Anvil 快照恢复），重复启动仅继续中断、为空或仍为原版的数据。设为 false 则恢复拒绝启动并提示手动转换。");
         orComment(this.zstd_compression_level, "zstd 压缩级别（1-22）。级别越低速度越快，但压缩率也越低。");
     }
 

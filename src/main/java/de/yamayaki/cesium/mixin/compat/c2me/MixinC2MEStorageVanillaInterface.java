@@ -347,10 +347,21 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         final List<CompletableFuture<Void>> snapshot;
         synchronized (this) {
             final LMDBInstance database = this.cesium$db();
-            if (this.cesium$closedFlag || database == null || database.closed()) {
+            if (this.cesium$closedFlag) {
                 cir.setReturnValue(this.cesium$failedFuture(new RejectedExecutionException("Storage worker is closed")));
                 return;
             }
+
+            if (database == null || database.closed()) {
+                // R72: the database can already be closed while the vanilla IOWorker contract is still in use -
+                // after a failed createLevels the shutdown path saves every level that was constructed, and
+                // Cesium has just closed those databases. The vanilla path (MixinIOWorker.cesium$flush) has
+                // nothing to flush and returns normally; a failed future here threw out of stopServer and
+                // skipped the rest of its cleanup (level close, session lock release).
+                cir.setReturnValue(CompletableFuture.completedFuture(null));
+                return;
+            }
+
             snapshot = this.cesium$keyTails == null
                     ? List.of()
                     : new ArrayList<>(this.cesium$keyTails.values());
@@ -363,10 +374,12 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
                     .handle((v, t) -> null)
                     .thenRunAsync(() -> {
                         final LMDBInstance database = this.cesium$db();
-                        if (database == null || database.closed()) {
-                            throw new IllegalStateException("Database is closed during synchronize");
+
+                        if (database != null && !database.closed()) {
+                            database.flushChanges();
                         }
-                        database.flushChanges();
+                        // A database closed while the accepted writes were draining has nothing left to flush
+                        // (R72); a failed write still surfaces through the `writes` stage below.
                     }, Thread::startVirtualThread)
                     // Flush what is still valid, then surface a failed write like vanilla's synchronize does;
                     // the old unconditional .handle(...) turned every failed accepted write into a clean success.

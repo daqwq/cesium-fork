@@ -90,14 +90,23 @@ public class KVDatabase<K, V> {
             openedDbi = create
                     ? this.env.openDbi(spec.name(), DbiFlags.MDB_CREATE)
                     : this.env.openDbi(spec.name());
-        } catch (final org.lmdbjava.LmdbException missing) {
+        } catch (final org.lmdbjava.LmdbException failure) {
+            if (!(failure instanceof Dbi.KeyNotFoundException)) {
+                // Any other LMDB failure while opening the sub-database (invalid file, version mismatch, too many
+                // databases, a damaged page) is NOT a missing sub-database. It used to be reported as one (R72),
+                // which sent the user after a restore or a re-conversion for what is an unreadable file; such a
+                // failure now propagates with the library's own description.
+                throw failure;
+            }
+
             // MDB_NOTFOUND without MDB_CREATE: the named sub-database does not exist in the source file.
             throw new IllegalStateException("The Cesium database " + this.storage.databasePath()
-                    + " is missing its required named sub-database '" + spec.name() + "' (LMDB " + missing.getMessage()
+                    + " is missing its required named sub-database '" + spec.name() + "' (LMDB " + failure.getMessage()
                     + "). Refusing to treat a missing sub-database as an empty one, because a Cesium -> Anvil (MIRROR) "
                     + "export would then delete every Anvil record in that bucket. Restore the database from a backup "
-                    + "or convert again from the Anvil source.", missing);
+                    + "or convert again from the Anvil source.", failure);
         }
+
         this.dbi = openedDbi;
 
         // Everything below can throw, and the Dbi handle is already allocated: an abandoned handle keeps the
@@ -330,6 +339,15 @@ public class KVDatabase<K, V> {
 
             try (final Txn<byte[]> txn = this.env.txnRead()) {
                 buf = this.dbi.get(txn, this.keySerializer.serialize(key));
+            } catch (final org.lmdbjava.LmdbException unreadable) {
+                // R72: a damaged page (or any other LMDB-level read failure) used to escape as a raw
+                // LmdbException, which the IO worker treats as a hard failure instead of the "unreadable, skip"
+                // category every other damaged record gets. There are no raw bytes to quarantine here; the record
+                // is reported as corrupt like the others.
+                LOGGER.error("LMDB could not read the value for key {} in '{}': {}", key, this.specName, unreadable.getMessage());
+
+                throw new CorruptDataException("LMDB could not read the value for key " + key + " in '"
+                        + this.specName + "' (" + unreadable.getMessage() + ")", unreadable);
             }
         } finally {
             lock.readLock()
@@ -487,6 +505,19 @@ public class KVDatabase<K, V> {
 
     public void stageChangeRaw(final K key, final byte[] value) {
         this.stageChangeRawInternal(key, value);
+    }
+
+    /**
+     * Raw form of {@link #tryStageChange}: {@code false} only when the write was rejected by shutdown, so a
+     * caller that reports write completion can fail instead of silently claiming success.
+     */
+    public boolean tryStageChangeRaw(final K key, final byte[] value) {
+        return this.stageChangeRawInternal(key, value);
+    }
+
+    /** Name of the stored specification, for diagnostics. */
+    public String specName() {
+        return this.specName;
     }
 
     private boolean stageChangeRawInternal(final K key, final byte[] value) {

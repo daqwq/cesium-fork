@@ -15,4 +15,10 @@ public interface UpgraderAccess {
     UpgradeProgress cesium$upgradeProgress();
 
     boolean cesium$recreateRegionFiles();
+
+    /**
+     * Closes this upgrader (draining its storage and closing its database) when a sibling dimension in the same
+     * upgrade run failed before or during upgrade. Implemented by the RegionStorageUpgrader mixin.
+     */
+    void cesium$closeForFailure() throws Exception;
 }

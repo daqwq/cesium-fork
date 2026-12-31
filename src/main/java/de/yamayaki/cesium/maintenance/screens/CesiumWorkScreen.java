@@ -204,6 +204,13 @@ public class CesiumWorkScreen extends Screen {
         }
     }
 
+    /** Used by CesiumTasksScreen when showing this screen failed after the task had already started. */
+    void cesium$abortIfRunning() {
+        if (this.cesiumTask.running()) {
+            this.cesiumTask.cancelTaskAsync();
+        }
+    }
+
     @Override
     public void extractRenderState(GuiGraphicsExtractor guiGraphics, int i, int j, float f) {
         //? <= 1.20.1 {

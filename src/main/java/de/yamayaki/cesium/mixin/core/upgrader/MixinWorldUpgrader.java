@@ -14,6 +14,7 @@ import de.yamayaki.cesium.common.lmdb.SerializingCursor;
 import de.yamayaki.cesium.common.spec.WorldDatabaseSpecs;
 import de.yamayaki.cesium.common.Throwables;
 import de.yamayaki.cesium.common.UpgradeFailureState;
+import de.yamayaki.cesium.common.UpgraderLifecycle;
 import net.minecraft.ReportedException;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
@@ -158,6 +159,10 @@ public abstract class MixinWorldUpgrader {
     private void cesium$wrapInit(final ResourceKey<Level> dimension,
                                  final LevelStorageSource.LevelStorageAccess levelAccess,
                                  final Operation<Void> original) {
+        // Track from before init() runs: if init fails after creating the storage, or a sibling upgrader later
+        // fails, WorldUpgrader.work's wrapper closes everything still tracked on this thread.
+        UpgraderLifecycle.register((UpgraderAccess) (Object) this);
+
         try {
             original.call(dimension, levelAccess);
         } catch (final Throwable failure) {
@@ -202,7 +207,14 @@ public abstract class MixinWorldUpgrader {
 
     @Unique
     private void cesium$closeAfterFailure(final Throwable failure) {
-        if (this.cesium$closed || this.storage == null) {
+        if (this.cesium$closed) {
+            return;
+        }
+
+        if (this.storage == null) {
+            this.cesium$closed = true;
+            UpgraderLifecycle.unregister((UpgraderAccess) (Object) this);
+
             return;
         }
 
@@ -211,6 +223,25 @@ public abstract class MixinWorldUpgrader {
         } catch (final Throwable closeFailure) {
             Throwables.addSuppressedQuietly(failure, closeFailure);
         }
+    }
+
+    /**
+     * Closes this upgrader when a sibling dimension in the same {@code upgradeLevels} run failed before or during
+     * its own {@code upgrade()}. Driven by {@link UpgraderLifecycle} from the WorldUpgrader work wrapper.
+     */
+    public void cesium$closeForFailure() throws Exception {
+        if (this.cesium$closed) {
+            return;
+        }
+
+        if (this.storage == null) {
+            this.cesium$closed = true;
+            UpgraderLifecycle.unregister((UpgraderAccess) (Object) this);
+
+            return;
+        }
+
+        this.cesiumClose(this.storage);
     }
 
     @Unique
@@ -375,6 +406,7 @@ public abstract class MixinWorldUpgrader {
         }
 
         this.cesium$closed = true;
+        UpgraderLifecycle.unregister((UpgraderAccess) (Object) this);
 
         // Drain first, close the database second. SimpleRegionStorage.close() is what runs
         // IOWorker.close() -> waitForShutdown(), i.e. it writes out every entry that is still queued - and
@@ -405,8 +437,30 @@ public abstract class MixinWorldUpgrader {
 
         // A failed final commit is reported through a flag, not an exception. Treat it as a real upgrade failure;
         // otherwise vanilla's "Error upgrading chunk" catch would leave the run looking successful with lost data.
-        if (failure == null && this.cesium$database != null && this.cesium$database.closeFlushFailed()) {
-            failure = new IllegalStateException("The final Cesium commit failed while closing the upgraded storage");
+        // Likewise, LMDBInstance.close() swallows an env.close() failure (the file stays mapped); without checking
+        // teardownComplete the upgrade reported FINISHED and the world then could not be opened until a restart.
+        if (this.cesium$database != null) {
+            if (this.cesium$database.closeFlushFailed()) {
+                final IllegalStateException commitFailure =
+                        new IllegalStateException("The final Cesium commit failed while closing the upgraded storage");
+
+                if (failure == null) {
+                    failure = commitFailure;
+                } else {
+                    Throwables.addSuppressedQuietly(failure, commitFailure);
+                }
+            }
+
+            if (!this.cesium$database.teardownComplete()) {
+                final IllegalStateException teardownFailure = new IllegalStateException(
+                        "The Cesium database environment did not close cleanly (its file may still be mapped) after upgrading");
+
+                if (failure == null) {
+                    failure = teardownFailure;
+                } else {
+                    Throwables.addSuppressedQuietly(failure, teardownFailure);
+                }
+            }
         }
 
         if (failure != null) {

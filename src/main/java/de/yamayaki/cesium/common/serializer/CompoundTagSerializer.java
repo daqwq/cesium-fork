@@ -9,6 +9,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.StreamTagVisitor;
 import org.jetbrains.annotations.NotNull;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 
 public class CompoundTagSerializer implements ISerializer<CompoundTag>, IScannable<StreamTagVisitor> {
@@ -46,6 +48,21 @@ public class CompoundTagSerializer implements ISerializer<CompoundTag>, IScannab
 
     @Override
     public void scan(final byte @NotNull [] input, final @NotNull StreamTagVisitor scanner) throws IOException {
-        MCHelper.parseNbt(ByteStreams.newDataInput(input), scanner);
+        // NbtIo.parse consumes one root tag and ignores any trailing bytes. deserialize() and C2ME's parseRaw
+        // already reject a valid prefix followed by garbage; scan() (used by scanChunk / KVDatabase.scan) did
+        // not, so a damaged record could be rejected on load yet silently accepted by a scan. Match both other
+        // paths so the same corruption is quarantined here too.
+        final DataInputStream stream = new DataInputStream(new ByteArrayInputStream(input));
+
+        try {
+            MCHelper.parseNbt(stream, scanner);
+
+            if (stream.available() != 0) {
+                throw new IOException("The stored value has " + stream.available()
+                        + " trailing byte(s) after its NBT tag; refusing to scan a truncated value");
+            }
+        } finally {
+            stream.close();
+        }
     }
 }

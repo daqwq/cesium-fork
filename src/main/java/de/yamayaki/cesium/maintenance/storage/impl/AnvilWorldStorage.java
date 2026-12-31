@@ -14,14 +14,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -227,7 +231,7 @@ public class AnvilWorldStorage {
                         LOGGER.warn("[ANVIL] Could not remove empty region file {}", file, e);
                     }
                 }
-            } catch (final IOException e) {
+            } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
                 LOGGER.warn("[ANVIL] Could not scan {} for empty region files", directory, e);
             }
         }
@@ -334,7 +338,7 @@ public class AnvilWorldStorage {
                             LOGGER.warn("[ANVIL] Could not remove stale player temp file {}", file, e);
                         }
                     }
-                } catch (final IOException e) {
+                } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
                     LOGGER.warn("[ANVIL] Could not scan {} for stale player temp files", directory, e);
                 }
             }
@@ -480,8 +484,16 @@ public class AnvilWorldStorage {
             final Path regionFile = this.regionFileOf(key);
 
             try {
-                if (!Files.isRegularFile(regionFile)) {
+                final BasicFileAttributes attributes;
+
+                try {
+                    attributes = Files.readAttributes(regionFile, BasicFileAttributes.class);
+                } catch (final NoSuchFileException absent) {
                     return ABSENT;
+                }
+
+                if (!attributes.isRegularFile()) {
+                    throw new IOException("Region path " + regionFile + " exists but is not a regular file");
                 }
 
                 return new RegionState(regionFile, Files.size(regionFile));
@@ -591,7 +603,15 @@ public class AnvilWorldStorage {
                 // A missing file genuinely means "this player has no data" and must stay distinguishable from a
                 // failed read: `IPlayerStorage.copyTo` writes `get()`'s result straight back into the target, so
                 // turning a read error into null would silently delete the record that is being copied.
-                if (!Files.isRegularFile(savePath)) {
+                final BasicFileAttributes attributes;
+
+                try {
+                    attributes = Files.readAttributes(savePath, BasicFileAttributes.class);
+                } catch (final NoSuchFileException absent) {
+                    return null;
+                }
+
+                if (!attributes.isRegularFile()) {
                     return null;
                 }
 
@@ -632,8 +652,17 @@ public class AnvilWorldStorage {
                 final Path savePath = this.savePath(key);
 
                 // A player can have playerdata without statistics/advancements (and the other way around),
-                // so a missing file simply means "no data" instead of an error.
-                if (!Files.isRegularFile(savePath)) {
+                // so a missing file simply means "no data" instead of an error. Access/attribute failures are
+                // NOT absence: they propagate to getRecordForCopy which records the key as skipped/protected.
+                final BasicFileAttributes attributes;
+
+                try {
+                    attributes = Files.readAttributes(savePath, BasicFileAttributes.class);
+                } catch (final NoSuchFileException absent) {
+                    return null;
+                }
+
+                if (!attributes.isRegularFile()) {
                     return null;
                 }
 

@@ -8,7 +8,9 @@ import de.yamayaki.cesium.maintenance.WorldInfo;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 
 public class DatabaseCompact extends AbstractTask {
     public DatabaseCompact(final WorldInfo worldInfo) {
@@ -57,21 +59,41 @@ public class DatabaseCompact extends AbstractTask {
 
         final Path source = dbBasePath.resolve(CesiumMod.dbFileName(dbName));
         final Path target = dbBasePath.resolve(dbName + ".copy");
+        final BasicFileAttributes sourceAttributes;
 
-        if (!Files.isRegularFile(source)) {
+        try {
+            sourceAttributes = Files.readAttributes(source, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
             final Path otherFormat = dbBasePath.resolve(CesiumMod.otherDbFileName(dbName));
+            final BasicFileAttributes otherAttributes;
 
-            if (Files.isRegularFile(otherFormat)) {
+            try {
+                otherAttributes = Files.readAttributes(otherFormat, BasicFileAttributes.class);
+            } catch (final NoSuchFileException alsoAbsent) {
+                LOGGER.warn("Skipping compaction of {}, no Cesium database present.", dbBasePath.getFileName());
+                return;
+            } catch (final IOException unreadable) {
+                throw new IllegalStateException("Could not inspect the alternate-format database " + otherFormat
+                        + " while compacting " + dbBasePath + ".", unreadable);
+            }
+
+            if (otherAttributes.isRegularFile()) {
                 // Skipping was presented as a successful compaction even though the original file was not
                 // touched. A format mismatch is an error the user must resolve, not a successful no-op.
                 throw new IllegalStateException("Cannot compact " + dbBasePath + ": " + otherFormat.getFileName()
                         + " exists but the configured format selects " + source.getFileName()
                         + ". Restore 'disable_compression' or convert the world first.");
-            } else {
-                LOGGER.warn("Skipping compaction of {}, no Cesium database present.", dbBasePath.getFileName());
             }
 
-            return;
+            throw new IllegalStateException("Cannot compact " + dbBasePath + ": " + otherFormat
+                    + " exists but is not a regular file; refusing to treat the world as having no database.");
+        } catch (final IOException unreadable) {
+            throw new IllegalStateException("Could not inspect the Cesium database " + source
+                    + " while compacting " + dbBasePath + ".", unreadable);
+        }
+
+        if (!sourceAttributes.isRegularFile()) {
+            throw new IllegalStateException("Cannot compact " + source + ": the path exists but is not a regular file.");
         }
 
         // R46-06: compact through an EXCLUSIVE instance that is not published in the shared OPEN_DATABASES

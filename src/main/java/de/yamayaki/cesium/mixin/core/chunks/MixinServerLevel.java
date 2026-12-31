@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSource;
+import de.yamayaki.cesium.common.ServerLevelLifecycle;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -38,7 +39,10 @@ public class MixinServerLevel implements DatabaseSource {
             )
     )
     public void initCesiumChunkStorage(MinecraftServer minecraftServer, Executor executor, LevelStorageSource.LevelStorageAccess levelStorageAccess, ServerLevelData serverLevelData, ResourceKey resourceKey, LevelStem levelStem, /*? < 1.21.9 {*/ /*ChunkProgressListener chunkProgressListener, *//*?*/ boolean bl, long l, List list, boolean bl2, CallbackInfo ci) {
-        this.database = CesiumMod.openWorldDB(levelStorageAccess.getDimensionPath(resourceKey));
+        final LMDBInstance opened = CesiumMod.openWorldDB(levelStorageAccess.getDimensionPath(resourceKey));
+        this.database = opened;
+        // Tracked by the createLevels wrapper: if this constructor throws later, vanilla never calls close().
+        ServerLevelLifecycle.register(opened);
     }
 
     /**

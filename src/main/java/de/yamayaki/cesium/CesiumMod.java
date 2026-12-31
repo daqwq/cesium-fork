@@ -457,6 +457,19 @@ public class CesiumMod implements ModInitializer {
                     return null;
                 }
 
+                // A dimension whose region, POI and entity folders hold nothing but empty .mca shells (a zeroed
+                // offset table or a 0-byte file - what vanilla leaves behind when it clears a chunk and what
+                // chunk-deleting tools produce) converts to an empty database without a single skipped record,
+                // so no manifest can prove anything. That is a finished conversion of an empty dimension, not an
+                // interrupted one: re-running copied nothing again and deleting the database fell through to
+                // ANVIL_UNCONVERTED, which left the world unopenable for good (R72).
+                if ("chunks".equals(dbName) && !hasVanillaChunkRecords(dbBasePath)) {
+                    LOGGER.info("The Cesium database at {} holds no records while the Anvil data next to it consists "
+                            + "of empty region files only; treating the dimension as converted and empty", dbFile);
+
+                    return null;
+                }
+
                 return new Refusal(RefusalKind.EMPTY_LEFTOVER, dbFile, null);
             }
 
@@ -849,25 +862,68 @@ public class CesiumMod implements ModInitializer {
     }
 
     private static boolean needsFreshDatabase(final Path dbBasePath, final String dbName) {
-        if (FileHelper.existsStrict(conversionMarker(dbBasePath.resolve(dbFileName(dbName))))) {
-            return true; // A previous conversion was interrupted; resume it instead of opening the partial world.
-        }
+        // R72: one decision for "does this database still need converting" - exactly the states the open guard
+        // refuses because the data is not (completely) in Cesium yet: an interrupted conversion, an empty
+        // leftover, and vanilla Anvil data without any database. A database the guard accepts is complete, also
+        // when it is empty because every record was skipped or because it is the player database of a converted
+        // world. Deciding differently re-ran the whole Anvil -> Cesium conversion at EVERY server start of such a
+        // world (re-reading the entire Anvil snapshot each time). A compression-format mismatch is still not
+        // conversion-needing: the open guard refuses it with its own message, and "fixing" it automatically
+        // would mean re-importing or destroying one of the two databases.
+        final Refusal refusal = openRefusal(dbBasePath, dbName);
 
-        if (FileHelper.existsStrict(dbBasePath.resolve(dbFileName(dbName)))) {
-            // The legacy empty-leftover case has no marker either. Auto-convert may resume it; a partial database
-            // with at least one record is left alone unless a newer conversion has a marker.
-            return hasVanillaAnvilData(dbBasePath, dbName)
-                    && databaseHasNoCommittedRecord(dbBasePath.resolve(dbFileName(dbName)));
-        }
+        return refusal != null && refusal.kind() != RefusalKind.MISMATCH;
+    }
 
-        // The other compression format being present is a config mismatch, not an unconverted world: the open
-        // guard refuses it with its own message, and auto-converting here would silently create the configured
-        // format next to it instead of letting the user decide.
-        if (FileHelper.existsStrict(dbBasePath.resolve(otherDbFileName(dbName)))) {
+    /**
+     * Whether an Anvil -&gt; Cesium run must leave the records of this database alone (R72).
+     * <p>
+     * True when the database file exists without an incomplete-conversion marker and holds committed records
+     * (or there is no vanilla data left next to it to import from). Such a database is what the world has been
+     * running on since its conversion finished: a record that is missing from it now was removed in game - an
+     * entity or POI record is deleted when its chunk section empties - and not "never converted". The old
+     * FILL_MISSING re-run imported those records again from the Anvil snapshot, so deleted mobs and items came
+     * back on every re-run. Only the records of the skipped-record manifest are retried for such a database.
+     * <p>
+     * An empty database next to vanilla data is the interrupted or fully skipped case: nothing could have been
+     * removed from it in game, so it is not "finished" and is completed by a full FILL_MISSING run. A database
+     * that cannot be inspected is not "finished" either, so the conversion opens it and reports the real error.
+     */
+    public static boolean isFinishedConversion(final @NotNull Path dbBasePath, final @NotNull String dbName) {
+        final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
+
+        if (FileHelper.existsStrict(conversionMarker(dbFile)) || !FileHelper.existsStrict(dbFile)) {
             return false;
         }
 
-        return hasVanillaAnvilData(dbBasePath, dbName);
+        if (!hasVanillaAnvilData(dbBasePath, dbName)) {
+            return true;
+        }
+
+        return committedRecordsState(dbFile) == RecordState.PRESENT;
+    }
+
+    /**
+     * Whether a Cesium -&gt; Anvil export may skip this database entirely (R72): there is no database in either
+     * compression format, no conversion marker and no skipped-record manifest, and no vanilla data either.
+     * <p>
+     * A dimension that is registered but was never generated (a new datapack or mod dimension before the first
+     * start) or whose folder was removed holds nothing on both sides. Opening it as a conversion source used to
+     * fail the whole export ("There is no Cesium database at ..."), although there was nothing to export.
+     * Vanilla data without a database is NOT "nothing to export": it is an unconverted unit whose export would
+     * delete that data, so it keeps failing closed.
+     */
+    public static boolean hasNothingToExport(final @NotNull Path dbBasePath, final @NotNull String dbName) {
+        for (final String name : new String[]{dbFileName(dbName), otherDbFileName(dbName)}) {
+            final Path base = dbBasePath.resolve(name);
+
+            if (FileHelper.existsStrict(base) || FileHelper.existsStrict(conversionMarker(base))
+                    || FileHelper.existsStrict(base.resolveSibling(name + ".skipped"))) {
+                return false;
+            }
+        }
+
+        return !hasVanillaAnvilData(dbBasePath, dbName);
     }
 
     /**
@@ -917,6 +973,67 @@ public class CesiumMod implements ModInitializer {
         } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
             LOGGER.warn("Could not list {} for vanilla data; assuming it may contain vanilla data so the world is "
                     + "not opened as a fresh database", directory, e);
+
+            return true;
+        }
+    }
+
+    /**
+     * Whether the region, POI or entity folder of a dimension holds at least one allocated chunk (R72). The
+     * existence of {@code .mca} files alone says nothing: vanilla creates an empty file for every region it
+     * clears a chunk in, and chunk-deleting tools leave zeroed files behind.
+     * <p>
+     * Only read when the database next to these files is empty - the rare state that has to be classified. A
+     * header that cannot be read counts as data, which keeps the EMPTY_LEFTOVER refusal on the safe side.
+     */
+    private static boolean hasVanillaChunkRecords(final Path dbBasePath) {
+        for (final String directoryName : new String[]{"region", "poi", "entities"}) {
+            final Path directory = dbBasePath.resolve(directoryName);
+
+            try (final var files = Files.list(directory)) {
+                for (final Path file : files.filter(file -> file.getFileName().toString().endsWith(".mca")).toList()) {
+                    if (regionFileHoldsChunks(file)) {
+                        return true;
+                    }
+                }
+            } catch (final NoSuchFileException absent) {
+                continue;
+            } catch (final IOException | UncheckedIOException | DirectoryIteratorException unreadable) {
+                LOGGER.warn("Could not inspect {} for allocated chunks; assuming it holds data", directory, unreadable);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Reads the 4096-byte offset table of a region file: any non-zero entry is an allocated chunk. */
+    private static boolean regionFileHoldsChunks(final Path file) {
+        try {
+            if (Files.size(file) == 0L) {
+                return false;
+            }
+
+            final byte[] header = new byte[4096];
+
+            try (final FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+                final ByteBuffer buffer = ByteBuffer.wrap(header);
+
+                while (buffer.hasRemaining() && channel.read(buffer) > 0) {
+                    // Keep reading; a truncated header leaves the missing tail zeroed.
+                }
+            }
+
+            for (final byte entry : header) {
+                if (entry != 0) {
+                    return true;
+                }
+            }
+
+            return false;
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not read the header of {}; assuming it holds data", file, unreadable);
 
             return true;
         }
@@ -1154,6 +1271,24 @@ public class CesiumMod implements ModInitializer {
      * empty and refused as an interrupted conversion.
      */
     private static boolean databaseHasNoCommittedRecord(final Path dbFile) {
+        return committedRecordsState(dbFile) == RecordState.EMPTY;
+    }
+
+    /** Outcome of inspecting a database file for committed records; see {@link #committedRecordsState}. */
+    private enum RecordState {
+        EMPTY,
+        PRESENT,
+        UNREADABLE
+    }
+
+    /**
+     * Inspects {@code dbFile} read-only: {@link RecordState#EMPTY} when no named sub-database holds a record,
+     * {@link RecordState#PRESENT} when one does, {@link RecordState#UNREADABLE} when the file could not be
+     * inspected at all. The open guard treats UNREADABLE as "not empty", so a damaged-but-populated database is
+     * never refused as an interrupted conversion; the conversion task uses it (R72) to tell a finished
+     * conversion from a file it must open and report.
+     */
+    private static RecordState committedRecordsState(final Path dbFile) {
         Env<byte[]> env = null;
 
         try {
@@ -1164,7 +1299,7 @@ public class CesiumMod implements ModInitializer {
             final var names = env.getDbiNames();
 
             if (names.isEmpty()) {
-                return true;
+                return RecordState.EMPTY;
             }
 
             for (final byte[] name : names) {
@@ -1176,7 +1311,7 @@ public class CesiumMod implements ModInitializer {
                     txn = env.txnRead();
 
                     if (dbi.stat(txn).entries > 0) {
-                        return false;
+                        return RecordState.PRESENT;
                     }
                 } finally {
                     if (txn != null) {
@@ -1189,11 +1324,11 @@ public class CesiumMod implements ModInitializer {
                 }
             }
 
-            return true;
+            return RecordState.EMPTY;
         } catch (final Throwable unreadable) {
             LOGGER.debug("Could not inspect {} for committed data; assuming it is not empty", dbFile, unreadable);
 
-            return false;
+            return RecordState.UNREADABLE;
         } finally {
             if (env != null) {
                 try {

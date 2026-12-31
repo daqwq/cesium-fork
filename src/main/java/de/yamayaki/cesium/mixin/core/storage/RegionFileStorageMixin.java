@@ -34,6 +34,16 @@ public abstract class RegionFileStorageMixin implements RawAccess {
 
         try (final DataInputStream dos = regionFile.getChunkDataInputStream(chunkPos)) {
             if (dos == null) {
+                // Vanilla answers null for "no chunk here" AND for an allocated chunk it cannot read (truncated
+                // header or sector, missing stream, unknown compression, missing external chunk file). The second
+                // case is real data: returning null made the conversion treat the chunk as absent - not counted,
+                // not listed in the skipped manifest - and a later Cesium -> Anvil export cleared the only
+                // remaining copy (R72). The read error makes Anvil -> Cesium skip, count and protect the record.
+                if (regionFile.hasChunk(chunkPos)) {
+                    throw new IOException("Chunk " + chunkPos + " is allocated in its region file but could not be read"
+                            + " (truncated sector, unknown compression or missing external chunk file)");
+                }
+
                 return null;
             }
 

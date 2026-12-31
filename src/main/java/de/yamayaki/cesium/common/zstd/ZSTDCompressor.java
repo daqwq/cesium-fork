@@ -387,12 +387,20 @@ public class ZSTDCompressor implements ICompressor {
 
             while (true) {
                 if (written == output.length) {
-                    if ((long) output.length > MAX_CONTENT_SIZE) {
-                        throw new IllegalStateException("zstd frame without a content size expands beyond the "
-                                + MAX_CONTENT_SIZE + " byte limit for a single value");
+                    if (output.length == MAX_CONTENT_SIZE) {
+                        // Exactly at the cap: read one extra byte to distinguish "exactly the maximum" from an
+                        // oversized frame without ever allocating MAX+1 or copying the whole 256 MiB buffer again.
+                        final int extra = stream.read();
+
+                        if (extra >= 0) {
+                            throw new IllegalStateException("zstd frame without a content size expands beyond the "
+                                    + MAX_CONTENT_SIZE + " byte limit for a single value");
+                        }
+
+                        break;
                     }
 
-                    output = Arrays.copyOf(output, (int) Math.min((long) output.length * 2, MAX_CONTENT_SIZE + 1));
+                    output = Arrays.copyOf(output, (int) Math.min((long) output.length * 2, MAX_CONTENT_SIZE));
                 }
 
                 final int read = stream.read(output, written, output.length - written);
@@ -409,7 +417,7 @@ public class ZSTDCompressor implements ICompressor {
                 }
             }
 
-            return Arrays.copyOf(output, written);
+            return written == output.length ? output : Arrays.copyOf(output, written);
         } catch (final IOException e) {
             throw new RuntimeException("Failed to decompress a zstd frame without content size", e);
         }

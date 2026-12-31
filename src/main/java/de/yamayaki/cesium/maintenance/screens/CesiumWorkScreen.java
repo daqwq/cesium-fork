@@ -204,6 +204,13 @@ public class CesiumWorkScreen extends Screen {
         }
     }
 
+    /** Used by CesiumTasksScreen when showing this screen failed after the task had already started. */
+    void cesium$abortIfRunning() {
+        if (this.cesiumTask.running()) {
+            this.cesiumTask.cancelTaskAsync();
+        }
+    }
+
     // 26.4: Screen.extractRenderState no longer takes (mouseX, mouseY, partialTick) - just the extractor.
     @Override
     public void extractRenderState(GuiGraphicsExtractor guiGraphics) {

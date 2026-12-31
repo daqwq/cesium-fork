@@ -345,6 +345,7 @@ public class MixinMain {
                     + "See the preceding Cesium/WorldUpgrader error for the cause. No success is reported.");
 
             System.exit(1);
+            throw new IllegalStateException("The world upgrade failed; refusing to start the server on an incompletely upgraded world");
         }
 
         if (failure != null) {
@@ -384,6 +385,7 @@ public class MixinMain {
         final Logger logger = converter.logger();
 
         logger.info("Starting world conversion ...");
+        boolean interrupted = false;
 
         while (converter.running()) {
             final double percentage = Math.floor(converter.percentage() * 100);
@@ -394,10 +396,15 @@ public class MixinMain {
             logger.info("{}% completed ({} / {} elements) ...", percentage, current, total);
 
             try { Thread.sleep(200L); } catch (final InterruptedException ignored) {
-                // The progress loop is not interrupted in practice, but dropping the flag would hide a real
-                // shutdown request from whatever runs next on this thread.
-                Thread.currentThread().interrupt();
+                // Remember the request instead of re-setting the flag immediately: a re-set flag makes every
+                // following sleep throw at once (a hot busy-loop for the rest of the conversion). Restore it once
+                // after the loop so later code still sees the shutdown request.
+                interrupted = true;
             }
+        }
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
 
         // A failed conversion must not look like a finished one. Continuing here would start the server on a

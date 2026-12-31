@@ -2,6 +2,7 @@ package de.yamayaki.cesium.maintenance.tasks;
 
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.MCHelper;
+import de.yamayaki.cesium.common.Throwables;
 import de.yamayaki.cesium.maintenance.AbstractTask;
 import de.yamayaki.cesium.maintenance.WorldInfo;
 import de.yamayaki.cesium.maintenance.storage.IWorldStorage;
@@ -16,8 +17,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -91,6 +95,7 @@ public class DatabaseConvert extends AbstractTask {
         this.prepareMirrorProtection(dbFile);
         boolean completed = false;
         boolean targetOpened = false;
+        RuntimeException phaseFailure = null;
 
         try (
                 final IPlayerStorage _old = this.pStorage(storagePath, true);
@@ -100,14 +105,49 @@ public class DatabaseConvert extends AbstractTask {
             copyAllElements(_old, _new);
             completed = !this.cancelled() && !this.failed();
         } catch (final Throwable t) {
-            throw new RuntimeException("Could not copy all player data.", t);
+            phaseFailure = new RuntimeException("Could not copy all player data.", t);
         } finally {
-            this.persistSkippedManifest(dbFile, completed);
-            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
-                    completed, dbFile);
+            Throwable cleanupFailure = null;
+
+            // Only a phase that opened its target could have copied or skipped records. Skipping the manifest for
+            // an early failure (M1 guard, target open error) keeps a damaged manifest or unwritable directory from
+            // replacing the real failure and lets removeOrphanMarkerIfUnwritten clean the marker we just created.
+            if (targetOpened) {
+                try {
+                    this.persistSkippedManifest(dbFile, completed);
+                } catch (final Throwable t) {
+                    cleanupFailure = t;
+                }
+            }
+
+            try {
+                removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
+                        completed, dbFile);
+            } catch (final Throwable t) {
+                if (cleanupFailure == null) {
+                    cleanupFailure = t;
+                } else {
+                    Throwables.addSuppressedQuietly(cleanupFailure, t);
+                }
+            }
+
             IWorldStorage.clearMirrorProtected();
             IWorldStorage.clearSkippedByKind();
             this.reportSkippedRecords(skippedBefore, "player");
+
+            if (cleanupFailure != null) {
+                if (phaseFailure != null) {
+                    Throwables.addSuppressedQuietly(phaseFailure, cleanupFailure);
+                } else {
+                    phaseFailure = cleanupFailure instanceof RuntimeException runtimeFailure
+                            ? runtimeFailure
+                            : new RuntimeException("Could not finish the player conversion phase cleanup.", cleanupFailure);
+                }
+            }
+        }
+
+        if (phaseFailure != null) {
+            throw phaseFailure;
         }
 
         if (this.task == Task.TO_CESIUM) {
@@ -172,6 +212,7 @@ public class DatabaseConvert extends AbstractTask {
         this.prepareMirrorProtection(dbFile);
         boolean completed = false;
         boolean targetOpened = false;
+        RuntimeException phaseFailure = null;
 
         try (
                 final IDimensionStorage _old = this.cStorage(storagePath, true);
@@ -181,14 +222,46 @@ public class DatabaseConvert extends AbstractTask {
             copyAllElements(_old, _new);
             completed = !this.cancelled() && !this.failed();
         } catch (final Throwable t) {
-            throw new RuntimeException("Could not copy all level data.", t);
+            phaseFailure = new RuntimeException("Could not copy all level data.", t);
         } finally {
-            this.persistSkippedManifest(dbFile, completed);
-            removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
-                    completed, dbFile);
+            Throwable cleanupFailure = null;
+
+            if (targetOpened) {
+                try {
+                    this.persistSkippedManifest(dbFile, completed);
+                } catch (final Throwable t) {
+                    cleanupFailure = t;
+                }
+            }
+
+            try {
+                removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
+                        completed, dbFile);
+            } catch (final Throwable t) {
+                if (cleanupFailure == null) {
+                    cleanupFailure = t;
+                } else {
+                    Throwables.addSuppressedQuietly(cleanupFailure, t);
+                }
+            }
+
             IWorldStorage.clearMirrorProtected();
             IWorldStorage.clearSkippedByKind();
             this.reportSkippedRecords(skippedBefore, "level");
+
+            if (cleanupFailure != null) {
+                if (phaseFailure != null) {
+                    Throwables.addSuppressedQuietly(phaseFailure, cleanupFailure);
+                } else {
+                    phaseFailure = cleanupFailure instanceof RuntimeException runtimeFailure
+                            ? runtimeFailure
+                            : new RuntimeException("Could not finish the level conversion phase cleanup.", cleanupFailure);
+                }
+            }
+        }
+
+        if (phaseFailure != null) {
+            throw phaseFailure;
         }
 
         if (this.task == Task.TO_CESIUM) {
@@ -269,8 +342,10 @@ public class DatabaseConvert extends AbstractTask {
             return;
         }
 
-        // The source is empty. Refuse only if the Anvil side would actually lose something.
-        try (final IPlayerStorage players = this.pStorage(playerRoot, false)) {
+        // The source is empty. Refuse only if the Anvil side would actually lose something. Open the Anvil player
+        // side without the stale-temp cleanup: this pass only counts and must not modify anything before the copy
+        // phase runs (same invariant as the dimension side below).
+        try (final IPlayerStorage players = new AnvilWorldStorage.PlayerStorage(playerRoot, false)) {
             targetRecords += players.getAllKeys().size();
         } catch (final Exception e) {
             throw this.guardCountingFailed("the Anvil player data", e);
@@ -436,18 +511,47 @@ public class DatabaseConvert extends AbstractTask {
         }
     }
 
+    private static IllegalStateException skippedManifestFailure(final Path manifest, final Throwable cause) {
+        LOGGER.error("Could not read the skipped-record manifest {}; refusing to continue because a MIRROR "
+                + "export could delete the Anvil records it protects", manifest, cause);
+
+        return new IllegalStateException("Could not read the skipped-record manifest " + manifest
+                + "; refusing to continue without its protection list", cause);
+    }
+
     private static Map<String, Set<Object>> readSkippedManifest(final Path manifest) {
         final Map<String, Set<Object>> out = new LinkedHashMap<>();
+        final BasicFileAttributes attributes;
 
-        if (!Files.isRegularFile(manifest)) {
-            return out;
+        try {
+            // Files.isRegularFile silently answers false on AccessDeniedException or a dangling link, which made
+            // an existing-but-unreadable/non-regular manifest look like "no manifest": MIRROR then ran with an
+            // empty protection set and deleted the Anvil records the manifest protected. Distinguish absence
+            // with an attribute lookup that throws access errors and treat every other existing path as corrupt.
+            attributes = Files.readAttributes(manifest, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
+            try {
+                Files.readAttributes(manifest, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (final NoSuchFileException reallyAbsent) {
+                return out;
+            } catch (final Exception unreadable) {
+                throw skippedManifestFailure(manifest, unreadable);
+            }
+
+            throw skippedManifestFailure(manifest, new IOException("the path is a dangling symbolic link"));
+        } catch (final Exception unreadable) {
+            throw skippedManifestFailure(manifest, unreadable);
+        }
+
+        if (!attributes.isRegularFile()) {
+            throw skippedManifestFailure(manifest, new IOException("the path exists but is not a regular file"));
         }
 
         try {
             final List<String> lines = Files.readAllLines(manifest, StandardCharsets.UTF_8);
 
-            if (lines.isEmpty() && Files.size(manifest) == 0L) {
-                throw new IOException("the skipped-record manifest is empty (truncated write?)");
+            if (lines.isEmpty() || lines.stream().allMatch(String::isBlank)) {
+                throw new IOException("the skipped-record manifest is empty or blank (truncated write?)");
             }
 
             for (final String raw : lines) {
@@ -492,10 +596,7 @@ public class DatabaseConvert extends AbstractTask {
         } catch (final Exception e) {
             // Fail closed: returning an empty list here let a MIRROR export delete exactly the unreadable Anvil
             // records the manifest exists to protect (the malformed single line case above stays tolerated).
-            LOGGER.error("Could not read the skipped-record manifest {}; refusing to continue because a MIRROR "
-                    + "export could delete the Anvil records it protects", manifest, e);
-            throw new IllegalStateException("Could not read the skipped-record manifest " + manifest
-                    + "; refusing to continue without its protection list", e);
+            throw skippedManifestFailure(manifest, e);
         }
 
         return out;

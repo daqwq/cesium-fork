@@ -25,9 +25,11 @@ import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -616,7 +618,7 @@ public class CesiumMod implements ModInitializer {
             for (final Path namespace : namespaces.filter(Files::isDirectory).toList()) {
                 collectDimensionDirectories(namespace, paths, 0, visited);
             }
-        } catch (final IOException e) {
+        } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
             LOGGER.warn("Could not enumerate the dimension directories under {}; the pre-check covers the "
                     + "vanilla dimensions only", dimensionsRoot, e);
         }
@@ -675,7 +677,7 @@ public class CesiumMod implements ModInitializer {
 
                 collectDimensionDirectories(child, out, depth + 1, visited);
             }
-        } catch (final IOException unreadable) {
+        } catch (final IOException | UncheckedIOException | DirectoryIteratorException unreadable) {
             LOGGER.warn("Could not list {} while looking for dimension data; skipping it", directory, unreadable);
         }
     }
@@ -851,9 +853,10 @@ public class CesiumMod implements ModInitializer {
 
         try (final var files = Files.list(directory)) {
             return files.anyMatch(file -> file.getFileName().toString().endsWith(extension));
-        } catch (final IOException e) {
+        } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
             // When the directory cannot be read we cannot prove the store is unconverted; opening (and creating
-            // the database) stays allowed rather than breaking a world we do not understand.
+            // the database) stays allowed rather than breaking a world we do not understand. Files.list reports
+            // iteration errors as unchecked DirectoryIteratorException/UncheckedIOException, so catch those too.
             LOGGER.warn("Could not inspect {} for vanilla data; continuing with a fresh database", directory, e);
 
             return false;
@@ -1029,8 +1032,10 @@ public class CesiumMod implements ModInitializer {
                 // Best effort directory-entry durability (POSIX); Windows cannot open a directory channel.
                 try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
                     directory.force(true);
-                } catch (final IOException | UnsupportedOperationException ignored) {
+                } catch (final IOException | RuntimeException ignored) {
                     // The file contents themselves are already forced; a leftover marker is fail-safe anyway.
+                    // Some filesystems throw NonWritableChannelException (a RuntimeException) for force(true) on a
+                    // read-only channel, which must not abort a conversion whose marker is already durable.
                 }
             }
         } catch (final IOException failure) {
@@ -1162,7 +1167,7 @@ public class CesiumMod implements ModInitializer {
             if (converted) {
                 return true;
             }
-        } catch (final IOException unreadable) {
+        } catch (final IOException | UncheckedIOException | DirectoryIteratorException unreadable) {
             LOGGER.debug("Could not look for dimension databases under {}", dimensions, unreadable);
         }
 

@@ -111,9 +111,19 @@ public class CesiumTasksScreen extends Screen {
                         return;
                     }
 
+                    CesiumWorkScreen workScreen = null;
+
                     try {
-                        this.minecraft.setScreenAndShow(new CesiumWorkScreen(task, worldInfo, this.callback));
+                        // The constructor starts the task worker. If showing the screen then fails, the task must
+                        // be cancelled instead of running invisibly in the background while the error line claims
+                        // it did not start.
+                        workScreen = new CesiumWorkScreen(task, worldInfo, this.callback);
+                        this.minecraft.setScreenAndShow(workScreen);
                     } catch (final Throwable t) {
+                        if (workScreen != null) {
+                            workScreen.cesium$abortIfRunning();
+                        }
+
                         // The task constructor registers it with the maintenance guard, which refuses a second
                         // task on the same world (or a task while the world is still open). Letting that escape
                         // the button callback would crash the client instead of explaining the refusal.

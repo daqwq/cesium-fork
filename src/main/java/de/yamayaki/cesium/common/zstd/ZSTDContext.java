@@ -11,34 +11,39 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Per-thread native zstd contexts owned by {@link ZSTDCompressor}. Package-private on purpose: every instance
- * belongs to exactly one thread (it lives in the compressor's {@code ThreadLocal}), and the cleaner below
- * relies on that thread-confinement - a shared instance would let the cleaner close a context another thread
- * is currently using.
+ * Native zstd contexts owned by {@link ZSTDCompressor}. Package-private on purpose: the compressor lends one
+ * context to one caller at a time ({@code acquireContext}/{@code releaseContext}), so a native handle is never
+ * used from two threads at once, and a context the compressor drops is closed through {@link #close()}.
+ * <p>
+ * Up to R72 the contexts lived in thread locals - fine for the long-lived server and IO threads, but the C2ME
+ * compatibility path runs every record on a new virtual thread, and each of those built (and, until a garbage
+ * collection, kept) its own contexts. Lending them from a small pool bounds the native memory no matter how
+ * many threads come and go. The native contexts are created on first use of each kind, so a read never pays
+ * for a compression context and a frame without a dictionary never pays for a dictionary context.
  */
-class ZSTDContext {
+class ZSTDContext implements AutoCloseable {
     /**
      * Native zstd contexts own memory outside the Java heap and are only released by {@code close()}; the
-     * zstd-jni context classes have no finalizer. A {@code ZSTDContext} is stored in
-     * {@link ZSTDCompressor}'s {@link ThreadLocal}, i.e. one instance belongs to exactly one thread: a
-     * long-lived server or IO thread keeps its contexts on purpose, but a short-lived thread (a maintenance
-     * worker, a replaced executor thread) would leave its native contexts allocated for the rest of the
-     * process. The cleaner runs once the owning thread's ThreadLocal value becomes unreachable, which happens
-     * when that thread dies; it never runs for a live thread, so no context is closed while in use.
+     * zstd-jni context classes have no finalizer. Every context is registered in {@link #state} the moment it
+     * is created, so both {@link #close()} (a dropped pooled context) and the {@link Cleaner} (this object became
+     * unreachable, e.g. with its compressor) release all of them. {@code state} never references this object.
      */
     private static final Cleaner CLEANER = Cleaner.create();
 
     private final State state = new State();
     private final Cleaner.Cleanable cleanable;
 
-    private final ThreadLocal<ZstdCompressCtx> compressCtx = ThreadLocal.withInitial(this::compressCtx);
-    private final ThreadLocal<Long2ObjectMap<ZstdDecompressCtx>> decompressCtx = ThreadLocal.withInitial(this::decompressCtx);
+    /** Created on the first compression; guarded by this context's monitor. */
+    private ZstdCompressCtx compressCtx;
+
+    /** Decompression context per dictionary id (0 = frames without a dictionary), created on first use. */
+    private Long2ObjectMap<ZstdDecompressCtx> decompressCtx;
 
     private final boolean usesDictionary;
     private final int compressionLevel;
     private final ZSTDDictionary dictionary;
 
-    public ZSTDContext(final boolean usesDictionary, final int compressionLevel, final ZSTDDictionary dictionary) {
+    ZSTDContext(final boolean usesDictionary, final int compressionLevel, final ZSTDDictionary dictionary) {
         this.usesDictionary = usesDictionary;
         this.compressionLevel = compressionLevel;
         this.dictionary = dictionary;
@@ -48,59 +53,77 @@ class ZSTDContext {
         this.cleanable = CLEANER.register(this, this.state);
     }
 
-    private ZstdCompressCtx compressCtx() {
-        final ZstdCompressCtx ctx = new ZstdCompressCtx();
-        ctx.setLevel(this.compressionLevel);
+    /**
+     * Only called by the thread this context is lent to; the monitor serialises the lazy creation with
+     * {@link #close()}, which another thread may request when the pool is full.
+     */
+    synchronized ZstdCompressCtx compress() {
+        // The dictionary can be released while a context still holds one that loaded it. The native context then
+        // points at freed memory, and the next compress() is a use-after-free inside the JNI layer (observed as
+        // EXCEPTION_ACCESS_VIOLATION in libzstd-jni) - not a Java exception that could be caught. Checking on every
+        // call is what makes the "released" guard real.
+        this.requireDictionary();
 
-        if (this.usesDictionary) {
-            ctx.loadDict(this.dictionary.compressDictionary());
-        }
+        if (this.compressCtx == null) {
+            final ZstdCompressCtx ctx = new ZstdCompressCtx();
 
-        this.state.add(ctx);
-
-        return ctx;
-    }
-
-    private Long2ObjectMap<ZstdDecompressCtx> decompressCtx() {
-        final Long2ObjectMap<ZstdDecompressCtx> map = new Long2ObjectArrayMap<>();
-
-        for (final long dictId : this.dictionary.dictionaries()) {
-            final ZstdDecompressCtx ctx = new ZstdDecompressCtx();
-            ctx.loadDict(this.dictionary.decompressDictionary(dictId));
-
+            // Registered before anything is configured: a failing setLevel/loadDict must not leak the context.
             this.state.add(ctx);
-            map.put(dictId, ctx);
+
+            ctx.setLevel(this.compressionLevel);
+
+            // R72: every stored frame carries its XXH64 content checksum. LMDB pages have no checksum of their own,
+            // so a flipped bit inside a compressed block used to decode into different, valid NBT without any
+            // sign; the decoder now rejects such a frame. Frames written before R72 carry no checksum and keep
+            // decompressing unchanged (the checksum flag is part of each frame header).
+            ctx.setChecksum(true);
+
+            if (this.usesDictionary) {
+                ctx.loadDict(this.dictionary.compressDictionary());
+            }
+
+            this.compressCtx = ctx;
         }
 
-        final ZstdDecompressCtx plain = new ZstdDecompressCtx();
-        this.state.add(plain);
-        map.put(0, plain);
-
-        return map;
+        return this.compressCtx;
     }
 
-    public ZstdCompressCtx compress() {
-        // The dictionary can be released while this thread still holds a warmed context that loaded it. The
-        // native context then points at freed memory, and the next compress() is a use-after-free inside the JNI
-        // layer (observed as EXCEPTION_ACCESS_VIOLATION in libzstd-jni) - not a Java exception that could be
-        // caught. Checking on every call is what makes the "released" guard real; checking only when the context
-        // is first created left every already-warmed thread unprotected.
+    /** See {@link #compress()}: only the borrowing thread calls this. */
+    synchronized @NotNull ZstdDecompressCtx decompress(final long dictId) {
         this.requireDictionary();
 
-        return this.compressCtx.get();
-    }
+        if (this.decompressCtx == null) {
+            this.decompressCtx = new Long2ObjectArrayMap<>();
+        }
 
-    public @NotNull ZstdDecompressCtx decompress(final long dictId) {
-        this.requireDictionary();
-
-        final Long2ObjectMap<ZstdDecompressCtx> map = this.decompressCtx.get();
-        final ZstdDecompressCtx ctx = map.get(dictId);
+        ZstdDecompressCtx ctx = this.decompressCtx.get(dictId);
 
         if (ctx == null) {
-            throw new RuntimeException("Could not find context for dictionary with id " + dictId);
+            if (dictId != 0 && !isKnownDictionary(this.dictionary.dictionaries(), dictId)) {
+                throw new RuntimeException("Could not find context for dictionary with id " + dictId);
+            }
+
+            ctx = new ZstdDecompressCtx();
+            this.state.add(ctx);
+
+            if (dictId != 0) {
+                ctx.loadDict(this.dictionary.decompressDictionary(dictId));
+            }
+
+            this.decompressCtx.put(dictId, ctx);
         }
 
         return ctx;
+    }
+
+    private static boolean isKnownDictionary(final long[] ids, final long id) {
+        for (final long known : ids) {
+            if (known == id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Refuses to touch native contexts whose dictionary was released. See {@link #compress()}. */
@@ -112,10 +135,18 @@ class ZSTDContext {
     }
 
     /**
+     * Closes every native context now. The compressor calls it for a pooled context it does not keep; that
+     * context is never lent out again. Idempotent: the cleaner may already have run.
+     */
+    @Override
+    public void close() {
+        this.cleanable.clean();
+    }
+
+    /**
      * Holds the native contexts so the cleaner can reach them without referencing the {@code ZSTDContext}
-     * itself. Only the owning thread adds entries while it is alive, and the cleaner only runs after the owner
-     * released the context; the methods are still synchronized so that a future change of the ownership model
-     * cannot reintroduce lost updates or a close racing a live use.
+     * itself. A context is added right after it was created and only while this object is alive; close() (from
+     * the borrowing thread or the cleaner thread) is the only other accessor, hence the synchronization.
      */
     private static final class State implements Runnable {
         private final List<AutoCloseable> contexts = new ArrayList<>();

@@ -70,6 +70,13 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
         private final Map<String, Set<Object>> skippedByKind = new ConcurrentHashMap<>();
         private final AtomicReference<Map<String, Set<Object>>> mirrorProtected = new AtomicReference<>(Map.of());
 
+        /**
+         * R72: for a unit whose conversion already finished, the (kind, key) records that a FILL_MISSING copy may
+         * still write - those of its skipped-record manifest. {@code null} means no restriction. A record that is
+         * absent from a finished database was removed in game; filling it from the Anvil snapshot brought it back.
+         */
+        private final AtomicReference<Map<String, Set<Object>>> fillRestriction = new AtomicReference<>();
+
         public long skippedRecords() {
             return this.skippedSourceRecords.get();
         }
@@ -114,6 +121,39 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
 
             final Set<Object> keys = protectedKeys.get(kind);
             return keys != null && keys.contains(key);
+        }
+
+        /** Keys (per sub-store kind) the current unit's FILL_MISSING copy may still write; {@code null} = all. */
+        public void setFillRestriction(final Map<String, Set<Object>> keys) {
+            this.fillRestriction.set(keys);
+        }
+
+        public boolean isFillAllowed(final String kind, final Object key) {
+            final Map<String, Set<Object>> keys = this.fillRestriction.get();
+
+            if (keys == null) {
+                return true;
+            }
+
+            final Set<Object> perKind = keys.get(kind);
+            return perKind != null && perKind.contains(key);
+        }
+
+        /** Every key the restriction names, over all kinds; empty when nothing is restricted. */
+        public Set<Object> fillRestrictedKeys() {
+            final Map<String, Set<Object>> keys = this.fillRestriction.get();
+
+            if (keys == null) {
+                return Set.of();
+            }
+
+            final Set<Object> all = new LinkedHashSet<>();
+
+            for (final Set<Object> perKind : keys.values()) {
+                all.addAll(perKind);
+            }
+
+            return all;
         }
     }
 
@@ -205,6 +245,32 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
 
         final Set<Object> keys = protectedKeys.get(kind);
         return keys != null && keys.contains(key);
+    }
+
+    /** Restricts FILL_MISSING copies of the current unit to the listed (kind, key) records; {@code null} lifts it. */
+    static void setFillRestriction(final Map<String, Set<Object>> keys) {
+        final ConversionContext context = currentContext();
+
+        if (context != null) {
+            context.setFillRestriction(keys);
+        }
+    }
+
+    static void clearFillRestriction() {
+        setFillRestriction(null);
+    }
+
+    private static boolean isFillAllowed(final String kind, final Object key) {
+        final ConversionContext context = currentContext();
+
+        return context == null || context.isFillAllowed(kind, key);
+    }
+
+    /** Keys the current unit's FILL_MISSING copy is restricted to; empty when it is not restricted. */
+    static Set<Object> fillRestrictedKeys() {
+        final ConversionContext context = currentContext();
+
+        return context == null ? Set.of() : context.fillRestrictedKeys();
     }
 
     /**
@@ -303,6 +369,10 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
          * over a world that has been played since must not roll newer chunks, entities, POIs or player data
          * back to that snapshot - and the Anvil side enumerates positions that have no data at all, which used
          * to delete Cesium records created after the first conversion.
+         * <p>
+         * R72: "missing" alone can not tell "never converted" from "removed in game". A database whose conversion
+         * already finished (see {@code CesiumMod.isFinishedConversion}) is therefore only filled with the records
+         * of its skipped-record manifest; interrupted, empty and fresh databases are filled completely.
          */
         FILL_MISSING
     }
@@ -331,6 +401,12 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
         }
 
         private static <T> void copyRecord(final @NotNull IAbstractData<ChunkPos, T> from, final @NotNull IAbstractData<ChunkPos, T> to, final @NotNull ChunkPos key, final @NotNull CopyMode mode, final @NotNull String kind) {
+            if (mode == CopyMode.FILL_MISSING && !isFillAllowed(kind, key)) {
+                // R72: the unit is an already finished conversion and this record is not in its skipped manifest -
+                // it is absent because it was removed in game, not because it was never converted.
+                return;
+            }
+
             final T value = getRecordForCopy(from, key, mode, kind);
 
             if (mode == CopyMode.FILL_MISSING) {
@@ -383,6 +459,12 @@ public interface IWorldStorage<Type> extends ICopyable<Type>, AutoCloseable {
          * record the source no longer has. That direction only fills gaps instead.
          */
         private static <T> void copyRecord(final @NotNull IAbstractData<UUID, T> from, final @NotNull IAbstractData<UUID, T> to, final @NotNull UUID key, final @NotNull CopyMode mode, final @NotNull String kind) {
+            if (mode == CopyMode.FILL_MISSING && !isFillAllowed(kind, key)) {
+                // R72: the unit is an already finished conversion and this record is not in its skipped manifest -
+                // it is absent because it was removed in game, not because it was never converted.
+                return;
+            }
+
             final T value = getRecordForCopy(from, key, mode, kind);
 
             if (mode == CopyMode.FILL_MISSING) {

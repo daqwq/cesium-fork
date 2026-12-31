@@ -209,7 +209,12 @@ public class CesiumWorldStorage {
     private record CesiumBytesData<K>(KVDatabase<K, ?> database) implements IWorldStorage.IAbstractData<K, byte[]> {
         @Override
         public void set(final @NotNull K key, final byte @Nullable [] value) {
-            this.database.stageChangeRaw(key, value);
+            if (!this.database.tryStageChangeRaw(key, value)) {
+                // R72: a write the target rejected (its staging is sealed or the environment closed) used to be
+                // dropped with only a log line while the conversion counted the record as copied.
+                throw new IllegalStateException("The Cesium database rejected the write for " + key + " in '"
+                        + this.database.specName() + "' because it is shutting down; the record was not stored");
+            }
         }
 
         @Override
@@ -221,7 +226,11 @@ public class CesiumWorldStorage {
     private record CesiumData<K, V>(KVDatabase<K, V> database) implements IWorldStorage.IAbstractData<K, V> {
         @Override
         public void set(final @NotNull K key, final @Nullable V value) {
-            this.database.stageChange(key, value);
+            if (!this.database.tryStageChange(key, value)) {
+                // See CesiumBytesData.set (R72).
+                throw new IllegalStateException("The Cesium database rejected the write for " + key + " in '"
+                        + this.database.specName() + "' because it is shutting down; the record was not stored");
+            }
         }
 
         @Override

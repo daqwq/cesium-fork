@@ -1,5 +1,10 @@
 # Changelog（Cesium 26.1.1 移植修复版）
 
+## 0.3.26+26.1.1（2027-01-01，R72）
+
+- 版本号由 `0.3.25+26.1.1` 更新为 `0.3.26+26.1.1`（内容更新自动升版）。
+- ① 已完成的转换不再被重跑覆盖（高）：对已提交过记录、无 .converting 标记的 Cesium 世界再次执行 Anvil→Cesium（手动重跑，或 auto_convert / `--cesiumConvertTo cesium` 对旁有 Anvil 快照的已完成世界触发）时，旧实现按 FILL_MISSING 把 Anvil 快照里“库中缺失”的记录全部补回——游戏里已删除的实体/POI 等记录会被旧快照复活；现在新增 CesiumMod.isFinishedConversion，DatabaseConvert 对已完成单元不再导入，仅按 .skipped 清单重试之前被跳过的记录（IWorldStorage.setFillRestriction 限定可写键，完成后清除限制），needsFreshDatabase 改由 openRefusal 推导（MISMATCH 不再触发转换），auto_convert 不再对已完成世界重复转换；② 空 region 文件壳不再被判为中断转换（中）：维度目录里只有全零的空 .mca 壳（无任何已分配区块）时，旧判定把“空壳 + 空库”当作 EMPTY_LEFTOVER 拒绝打开；新增 hasVanillaChunkRecords/regionFileHoldsChunks（读取 region 头部扇区表），空壳 + 空库视为已完成的空转换，世界可正常打开且不触发转换；③ 已分配但读不出的区块不再被静默丢弃（中）：RegionFileStorage.cesium$getBytes 在区块于 region 头部已分配、但数据读不出来时原先返回 null（被当作“不存在”：不计入跳过数、不写 .skipped 清单，之后 Cesium→Anvil 导出还会把这段原始数据删掉）；现在抛出 IOException，使它按不可读记录计入 skipped 并进入 .skipped 清单受 MIRROR 保护；④ zstd 原生上下文池化（中，C2ME）：ZSTDCompressor 原按线程 ThreadLocal 持有 ZSTDContext，C2ME 兼容路径每条记录一个新虚拟线程，导致原生压缩/解压上下文反复创建销毁；改为进程级空闲池（ConcurrentLinkedDeque，上限 max(4, 2×CPU 核数)），ZSTDContext 重写为按用途/字典惰性创建、注册清理器后再配置、close() 幂等；⑤ Cesium→Anvil 导出跳过空单元（低-中）：已注册但从未生成任何数据的维度/玩家目录（无库文件或库里没有记录）原先使导出任务失败，新增 CesiumMod.hasNothingToExport，空源守卫与两个拷贝阶段均跳过这类单元；⑥ KVDatabase 子库缺失判定收紧（低）：只有 Dbi.KeyNotFoundException 才视为“子库不存在”，其他 LmdbException 原样抛出（不再被误当成空库继续）；LMDB 读失败时 getValueRaw 抛出 CorruptDataException 而不是返回 null（null 只表示记录不存在）；新增 tryStageChangeRaw/specName；⑦ zstd 帧带内容校验和（低，格式向后兼容）：压缩上下文开启 setChecksum(true)，新写入的帧末尾带 4 字节内容校验，读取时可发现比特损坏；旧的无校验帧仍正常解压；⑧ 存储包装与压实更严格（低）：CesiumWorldStorage 的 set 在写入被暂存器拒绝时抛出带子库名的 IllegalStateException（不再静默吞掉）；DatabaseCompact 在 atomicReplace 之前对 .copy 文件 fsync；⑨ C2ME cesium$synchronize 在数据库已关闭时返回已完成的 future（低，C2ME）：原先返回失败 future，使 stopServer 阶段的世界清理流程被中断。
+
 ## 0.3.25+26.1.1（2026-12-31，R71）
 
 - 版本号由 `0.3.24+26.1.1` 更新为 `0.3.25+26.1.1`（内容更新自动升版）。

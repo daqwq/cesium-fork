@@ -75,9 +75,11 @@
 - **C2ME 描述符矩阵**：7 个构建全部 `methods=13 missing=[]`、`C2ME_MATRIX_AUDIT_OK`（`e2e/r70/logs/audit-c2me-matrix.log`）。
 - **七版无头回归探针**：26.1/26.1.1/26.1.2/26.2/26.3/26.4.1/26.4 各 7 个、共 198 断言 0 失败（`e2e/r70/logs/probes-*.log`）。
 - **逻辑探针**：`R69LogicProbe` 回归 **26/26** `R69_LOGIC_PROBE_ALL_OK`（`e2e/r70/logs/probe-R69LogicProbe-dist.log`）；`R70LogicProbe` **11/11** `R70_LOGIC_PROBE_ALL_OK`（`e2e/r70/logs/probe-R70LogicProbe-dist.log`）。
+- **Knot+Mixin 探针**：`R69UpgradeLifecycleProbe` **14/14** `R69_UPGRADE_LIFECYCLE_PROBE_ALL_OK`（`e2e/r70/logs/probe-R69UpgradeLifecycle-knot.log`）；`R67AnvilUpgradeProbe` **6/6** `R67_ANVIL_UPGRADE_PROBE_ALL_OK`（`e2e/r70/logs/probe-R67AnvilUpgrade-knot.log`，真实 Knot/Mixin 类加载器 + 0.3.24+26.1 jar）。
 - **官方服务端 9 场景**：26.1 无 C2ME `R62_SERVER_ALL_OK` 32/32、26.1 同装 C2ME `R63_C2ME_SERVER_ALL_OK` 32/32、26.4.1 `R58_SERVER_ALL_OK` 32/32、26.2 `R59_SERVER_ALL_OK` 32/32（`e2e/r70/logs/server-*.log`）。
 - **C2ME raw 路径**：`C2ME_RAW_OK`（`e2e/r70/logs/c2me-raw.log`）。
 - **交付**：`update_delivery_0324.py` + `finalize_all.py` `FINALIZE_ALL_OK`；7 个目录 `sha256sum -c` / zip 内部校验全部通过；PUBLISHING 冻结未动。
+- **F 盘终检**：`tools/sync_f_backup.py` → `F_BACKUP_SYNC_OK`（`e2e/r70/logs/f-backup-sync.log`）；`e2e/r70/verify_f_final.py` 对根 `USAGE.md` + 56 套目录共 **449 项**逐字节核对 0 不一致（`e2e/r70/logs/f-verify-final-2.log`）；56/56 目录 `sha256sum -c SHA256SUMS.txt` 通过 `F_SHA256SUM_ALL_OK`（`e2e/r70/logs/f-sha256sum-all-2.log`）。
 
 ## 3. 源码提交与版本
 
@@ -108,4 +110,8 @@
 
 ## 5. GitHub 与 F 盘备份
 
-<!-- SECTION5_PLACEHOLDER -->
+- **GitHub**（`daqwq/cesium-fork`，2026-12-31）：共 **56 个 Release、224 个附件**（历史 0.3.17–0.3.23 各 7 共 49 个全部保留，新建 7 个 `0.3.24` Release 各 4 附件）；0.3.24 的 28 个附件 sha256 digest 与桌面/本地文件全部一致；7 个分支 HEAD 与本地发布仓一致；7 个 0.3.24 标签指向正确提交（`mc/26.4` 双提交 `d5847c4` / `246abef`）；`main` 含 `docs/R70-AUDIT-FIX.md`、`docs/R69-AUDIT-FIX.md`、`docs/R68-AUDIT-FIX.md`、`docs/R67-AUDIT-FIX.md`、`USAGE.md`、`CHANGELOG.md`，`MOD-DESCRIPTION.md` 与 `PUBLISHING.md` 为 404（`e2e/r70/verify_github.py` → `e2e/r70/logs/verify-github.log`，`VERIFY_GITHUB_OK`）。
+- **发布过程说明**：本轮 `python tools/publish_github.py` 一次运行完成 main 更新、7 个分支/标签刷新或创建、7 个 Release 创建与 28 个附件上传，输出 `PUBLISH_GITHUB_OK`（`e2e/r70/logs/publish-github.log`；git push 使用已加入的 `-c http.version=HTTP/1.1` 与 `-c http.sslVerify=false` 配置）；`tools/publish_github.py` 的 `SOURCE_MAP`/`refresh_264_branch` 与 `e2e/r70/verify_github.py` 已更新到 0.3.24（后者同时修正旧校对脚本漏查最新 tag、重复历史 tag 和附件计数的问题）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：`tools/sync_f_backup.py` 输出 `F_BACKUP_SYNC_OK`（`e2e/r70/logs/f-backup-sync.log`）；七个 MC 目录顶层为 `0.3.24+<mc>` 的 8 文件，原 `0.3.23` 已归档为 `<mc>/0.3.23/`（每 MC 顶层 + `0.3.17`–`0.3.23` 七个归档 = 8 套，合计 **56 套目录**）；根 `USAGE.md` 与桌面一致；全部 56 个目录每套恰好 8 文件且无 `PUBLISHING.md`/`USAGE.md`；`e2e/r70/verify_f_final.py` 逐字节核对根 USAGE + 56×8 共 **449 项 0 不一致**（0.3.23 归档的 release.zip 先与 GitHub Release 资产 SHA-256 digest 核对一致，再用其展开成员校验其余 7 文件；`e2e/r70/logs/f-verify-final-2.log`）；56/56 目录逐一 `sha256sum -c SHA256SUMS.txt` 通过 `F_SHA256SUM_ALL_OK`（`e2e/r70/logs/f-sha256sum-all-2.log`；虚拟盘偶发同名缓存串读时脚本清缓存、等待 1 秒并重试，最终 56/56 通过）；同步期间上传任务库新增 106 条上传全部 status=5，独立验证阶段无写入。
+  - **同步安全加固（R70 实测）**：123云盘 `unlink()` 返回后本地 `exists()` 立即为假但远端删除仍在队列中，原 `batch_write()` 删除后约 0.3 秒就创建同名文件会与远端删除竞态。R70 把删除后等待改为固定 **15 秒**，每个文件写入后至少 **1.2 秒** settle（避免按 basename 共用的 `MountCache` 在异步上传消费前被下一目录同名文件覆盖），并在 `snapshot_and_archive()` 读取顶层清单/文件前清理对应 basename 缓存；继续遵守删除旧文件→等待→`open('xb')` 新建→校验红线。
+

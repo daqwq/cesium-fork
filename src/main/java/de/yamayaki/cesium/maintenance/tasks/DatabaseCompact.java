@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 
 public class DatabaseCompact extends AbstractTask {
@@ -111,6 +112,14 @@ public class DatabaseCompact extends AbstractTask {
             Files.deleteIfExists(target);
 
             lmdb.copyTo(target);
+
+            // R72: mdb_env_copy2 writes the copy without fsync, and the atomic replace below can reach the disk
+            // before the copy's data does. A power loss right after a compaction then replaced a good database
+            // with a zero-filled or partial copy. Force the copy before it replaces anything.
+            try (final java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(target, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+
             lmdb.close();
 
             if (lmdb.closeFlushFailed()) {

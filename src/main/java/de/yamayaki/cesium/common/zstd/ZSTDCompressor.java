@@ -11,6 +11,9 @@ import org.jetbrains.annotations.NotNull;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class ZSTDCompressor implements ICompressor {
     // ZSTD_CONTENTSIZE_UNKNOWN from zstd.h, returned by ZSTD_getFrameContentSize for frames whose header
@@ -37,10 +40,43 @@ public class ZSTDCompressor implements ICompressor {
     private static final boolean usesDictionary = CesiumMod.config().useDictionary();
 
     private final ZSTDDictionary dictionary = new ZSTDDictionary(compressionLevel);
-    private final ThreadLocal<ZSTDContext> ctx = ThreadLocal.withInitial(this::createContext);
 
-    private ZSTDContext createContext() {
+    /**
+     * Idle native contexts kept for reuse (R72). The contexts used to live in a ThreadLocal, which is fine for
+     * the long-lived server and IO threads but not for the C2ME compatibility path: it runs every chunk read and
+     * write on a fresh virtual thread, so each record built its own native contexts (three decompression contexts
+     * per read, four contexts per write) that only a garbage collection ever released - native memory that grows
+     * with the number of records loaded, not with the number of threads working. The compressor now lends a
+     * context to one caller at a time and keeps at most {@link #MAX_IDLE_CONTEXTS} of them; a context that does
+     * not fit is closed right away.
+     */
+    private static final int MAX_IDLE_CONTEXTS = Math.max(4, 2 * Runtime.getRuntime().availableProcessors());
+    private final Deque<ZSTDContext> idleContexts = new ConcurrentLinkedDeque<>();
+    private static final AtomicLong CREATED_CONTEXTS = new AtomicLong();
+
+    /** How many native contexts this class has built so far (diagnostics for the pool above). */
+    public static long createdContexts() {
+        return CREATED_CONTEXTS.get();
+    }
+
+    private ZSTDContext acquireContext() {
+        final ZSTDContext idle = this.idleContexts.poll();
+
+        if (idle != null) {
+            return idle;
+        }
+
+        CREATED_CONTEXTS.incrementAndGet();
+
         return new ZSTDContext(usesDictionary, compressionLevel, dictionary);
+    }
+
+    private void releaseContext(final ZSTDContext context) {
+        if (this.idleContexts.size() >= MAX_IDLE_CONTEXTS) {
+            context.close();
+        } else {
+            this.idleContexts.push(context);
+        }
     }
 
     private static long checkError(long rc) {
@@ -54,11 +90,15 @@ public class ZSTDCompressor implements ICompressor {
     @Override
     public byte @NotNull [] compress(final byte @NotNull [] input) {
         final byte[] dst = new byte[(int) Zstd.compressBound(input.length)];
-        final ZstdCompressCtx ctx = this.ctx.get().compress();
+        final ZSTDContext context = this.acquireContext();
 
-        final int size = (int) checkError(ctx.compress(dst, input));
+        try {
+            final int size = (int) checkError(context.compress().compress(dst, input));
 
-        return Arrays.copyOfRange(dst, 0, size);
+            return Arrays.copyOfRange(dst, 0, size);
+        } finally {
+            this.releaseContext(context);
+        }
     }
 
     @Override
@@ -107,17 +147,21 @@ public class ZSTDCompressor implements ICompressor {
         }
 
         final byte[] dst = new byte[(int) frameSize];
-        final ZstdDecompressCtx ctx = this.ctx.get().decompress(dictId);
+        final ZSTDContext context = this.acquireContext();
 
-        // The one-shot API returns the number of bytes actually written. A short write leaves the rest of the
-        // buffer zero-filled; refusing to return it keeps a partially decoded value from being treated as data.
-        final long written = checkError(ctx.decompress(dst, input));
+        try {
+            // The one-shot API returns the number of bytes actually written. A short write leaves the rest of the
+            // buffer zero-filled; refusing to return it keeps a partially decoded value from being treated as data.
+            final long written = checkError(context.decompress(dictId).decompress(dst, input));
 
-        if (written != frameSize) {
-            throw new IllegalStateException("zstd frame declares " + frameSize + " bytes but only " + written + " were decompressed");
+            if (written != frameSize) {
+                throw new IllegalStateException("zstd frame declares " + frameSize + " bytes but only " + written + " were decompressed");
+            }
+
+            return dst;
+        } finally {
+            this.releaseContext(context);
         }
-
-        return dst;
     }
 
     private static boolean isSkippableFrame(final byte @NotNull [] input) {

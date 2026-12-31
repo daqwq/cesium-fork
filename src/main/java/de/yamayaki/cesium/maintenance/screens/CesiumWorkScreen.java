@@ -179,8 +179,15 @@ public class CesiumWorkScreen extends Screen {
         }
 
         // Closing a task that already finished must report its actual result; a plain false turned a successful
-        // conversion that completed before the next tick() into a reported failure/cancel.
-        this.cesium$finish(!this.cesiumTask.failed() && !this.cesiumTask.cancelled());
+        // conversion that completed before the next tick() into a reported failure/cancel. A failure or a
+        // conversion that skipped records must stay on screen until Back, exactly like the tick() path: ESC used
+        // to bypass the skipped-record acknowledgement and close the screen with a success result.
+        if (this.cesiumTask.failed() || (this.cesiumTask.skippedRecords() > 0 && !this.cesiumTask.cancelled())) {
+            this.cesium$refreshButtonState();
+            return;
+        }
+
+        this.cesium$finish(!this.cesiumTask.cancelled());
     }
 
     @Override

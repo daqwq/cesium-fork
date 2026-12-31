@@ -8,13 +8,13 @@
 
 | Minecraft 版本 | 源码分支 | 模组版本 | Release |
 |---|---|---|---|
-| **26.4.1 / 26.4** | `mc/26.4` | `0.3.25+26.4.1` | [0.3.25+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.4.1) |
-| **26.4（初版，保留）** | `mc/26.4` | `0.3.25+26.4` | [0.3.25+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.4) |
-| **26.3** | `mc/26.3` | `0.3.25+26.3` | [0.3.25+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.3) |
-| **26.2** | `mc/26.2` | `0.3.25+26.2` | [0.3.25+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.2) |
-| **26.1.2** | `mc/26.1.2` | `0.3.25+26.1.2` | [0.3.25+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.1.2) |
-| **26.1.1** | `mc/26.1.1` | `0.3.25+26.1.1` | [0.3.25+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.1.1) |
-| **26.1** | `mc/26.1` | `0.3.25+26.1` | [0.3.25+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.25+26.1) |
+| **26.4.1 / 26.4** | `mc/26.4` | `0.3.26+26.4.1` | [0.3.26+26.4.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.4.1) |
+| **26.4（初版，保留）** | `mc/26.4` | `0.3.26+26.4` | [0.3.26+26.4](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.4) |
+| **26.3** | `mc/26.3` | `0.3.26+26.3` | [0.3.26+26.3](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.3) |
+| **26.2** | `mc/26.2` | `0.3.26+26.2` | [0.3.26+26.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.2) |
+| **26.1.2** | `mc/26.1.2` | `0.3.26+26.1.2` | [0.3.26+26.1.2](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.1.2) |
+| **26.1.1** | `mc/26.1.1` | `0.3.26+26.1.1` | [0.3.26+26.1.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.1.1) |
+| **26.1** | `mc/26.1` | `0.3.26+26.1` | [0.3.26+26.1](https://github.com/daqwq/cesium-fork/releases/tag/0.3.26+26.1) |
 
 - 预构建产物都在 GitHub [Releases](https://github.com/daqwq/cesium-fork/releases)：`cesium-fabric-<版本>.jar`（主 jar，客户端与专用服务器通用）、`cesium-fabric-<版本>-sources.jar`（源码包）、`cesium-fabric-<版本>-release.zip`（一键发布包，内含 jar、源码、LICENSE、README、USAGE、RELEASE-NOTES、CHANGELOG 与包内 `SHA256SUMS`）、`SHA256SUMS.txt`。
 - **不同 Minecraft 版本的 jar 不能混用**；26.4.1 与 26.4 两个 Release 的 jar 都同时兼容 Minecraft 26.4.1 与 26.4（推荐 26.4.1）。
@@ -47,7 +47,7 @@
 git clone -b mc/26.4 https://github.com/daqwq/cesium-fork.git
 cd cesium-fork
 ./gradlew build        # Windows: gradlew.bat build
-# 产物：build/libs/cesium-fabric-0.3.25+26.4.1.jar
+# 产物：build/libs/cesium-fabric-0.3.26+26.4.1.jar
 ```
 
 各版本对应分支：`mc/26.4`、`mc/26.3`、`mc/26.2`、`mc/26.1.2`、`mc/26.1.1`、`mc/26.1`（源码分支按版本维护）。首次构建需要联网下载 Minecraft 依赖。
@@ -61,7 +61,7 @@ cd cesium-fork
 - `mc/26.1.2`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.1.1`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
 - `mc/26.1`：对应 Minecraft 版本源码子集（gradle wrapper + src + 配置 + LICENSE + 文档）。
-- 发布标签：`0.3.25+26.4.1`、`0.3.25+26.4`、`0.3.25+26.3`、`0.3.25+26.2`、`0.3.25+26.1.2`、`0.3.25+26.1.1`、`0.3.25+26.1`。
+- 发布标签：`0.3.26+26.4.1`、`0.3.26+26.4`、`0.3.26+26.3`、`0.3.26+26.2`、`0.3.26+26.1.2`、`0.3.26+26.1.1`、`0.3.26+26.1`。
 
 ## 许可与来源
 

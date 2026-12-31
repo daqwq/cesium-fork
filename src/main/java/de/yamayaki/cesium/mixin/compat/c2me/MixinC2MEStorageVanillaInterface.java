@@ -6,6 +6,7 @@ import de.yamayaki.cesium.common.DatabaseSpec;
 import de.yamayaki.cesium.common.lmdb.CorruptDataException;
 import de.yamayaki.cesium.common.lmdb.KVDatabase;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
+import net.minecraft.SharedConstants;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
@@ -238,6 +239,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
+        if (SharedConstants.DEBUG_DONT_SAVE_WORLD) {
+            cir.setReturnValue(CompletableFuture.completedFuture(null));
+            return;
+        }
         cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
             this.cesium$stageTagChecked(pos, tag);
             return CompletableFuture.completedFuture(tag);
@@ -247,6 +252,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     @Inject(method = "store(Lnet/minecraft/world/level/ChunkPos;Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
     private void cesium$storeSupplier(final ChunkPos pos, final Supplier<CompoundTag> supplier, final CallbackInfoReturnable<CompletableFuture<Void>> cir) {
         if (!this.cesium$hasStorage()) {
+            return;
+        }
+        if (SharedConstants.DEBUG_DONT_SAVE_WORLD) {
+            cir.setReturnValue(CompletableFuture.completedFuture(null));
             return;
         }
         cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
@@ -296,6 +305,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
         if (!this.cesium$hasStorage()) {
             return;
         }
+        if (SharedConstants.DEBUG_DONT_SAVE_WORLD) {
+            cir.setReturnValue(CompletableFuture.completedFuture(null));
+            return;
+        }
         cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {
             if (data == null) {
                 this.cesium$stageTagChecked(pos, null);
@@ -313,6 +326,10 @@ public abstract class MixinC2MEStorageVanillaInterface implements C2MECompat {
     @Inject(method = "setRawChunkData(Lnet/minecraft/world/level/ChunkPos;[B)Ljava/util/concurrent/CompletableFuture;", at = @At("HEAD"), cancellable = true, remap = false)
     private void cesium$setRawChunkDataBytes(final ChunkPos pos, final byte[] data, final CallbackInfoReturnable<CompletableFuture<Void>> cir) {
         if (!this.cesium$hasStorage()) {
+            return;
+        }
+        if (SharedConstants.DEBUG_DONT_SAVE_WORLD) {
+            cir.setReturnValue(CompletableFuture.completedFuture(null));
             return;
         }
         cir.setReturnValue(this.cesium$enqueueKeyWrite(pos, () -> {

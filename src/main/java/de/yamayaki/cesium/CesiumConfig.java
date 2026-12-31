@@ -7,9 +7,9 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 
 public class CesiumConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger(CesiumConfig.class);
@@ -184,23 +185,15 @@ public class CesiumConfig {
             boolean writeBack = true;
 
             boolean unreadable = false;
+            String rawConfig = null;
 
             // Load from disk or create new default instance
             if (Files.isRegularFile(configFile)) {
-                try (final BufferedReader bufferedReader = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
-                    config = this.gson.fromJson(bufferedReader, CesiumConfig.class);
-
-                    if (config == null) {
-                        // An empty or truncated file parses to null without raising: without treating it as
-                        // broken, every setting (notably disable_compression) was silently reset to its default.
-                        writeBack = this.quarantineBrokenConfig(configFile,
-                                new JsonParseException("the file is empty or contains only null"));
-                    }
-                } catch (final JsonParseException parseException) {
-                    // A malformed config used to abort mod initialisation with an uncaught JsonSyntaxException,
-                    // which crashed the game/server on every start with no way out but deleting the file by hand.
-                    // Keep the broken file around for inspection and fall back to the defaults instead.
-                    writeBack = this.quarantineBrokenConfig(configFile, parseException);
+                try {
+                    // Read the whole file first: a mid-read I/O failure then reaches the IOException handler below
+                    // instead of being wrapped by Gson into a JsonIOException (a JsonParseException subclass)
+                    // that was mistaken for malformed JSON and moved the user's file aside.
+                    rawConfig = Files.readString(configFile, StandardCharsets.UTF_8);
                 } catch (final IOException readFailure) {
                     // A locked/unreadable existing file (Windows sharing violation, permissions, disk error) used
                     // to abort mod initialisation. Use the defaults in memory and leave the file untouched: writing
@@ -208,6 +201,29 @@ public class CesiumConfig {
                     LOGGER.warn("Could not read the Cesium config at {}; using defaults in memory and leaving the file "
                             + "untouched so the user's settings are not overwritten", configFile, readFailure);
                     unreadable = true;
+                }
+
+                if (!unreadable) {
+                    try {
+                        config = this.gson.fromJson(rawConfig, CesiumConfig.class);
+
+                        if (config == null) {
+                            // An empty or truncated file parses to null without raising: without treating it as
+                            // broken, every setting (notably disable_compression) was silently reset to its default.
+                            writeBack = this.quarantineBrokenConfig(configFile,
+                                    new JsonParseException("the file is empty or contains only null"));
+                        }
+                    } catch (final RuntimeException parseException) {
+                        // A malformed config used to abort mod initialisation with an uncaught JsonSyntaxException,
+                        // which crashed the game/server on every start with no way out but deleting the file by hand.
+                        // A NumberFormatException from a non-int or out-of-range number is not wrapped by Gson and
+                        // used to escape this handler, so catch every parse-time RuntimeException and quarantine the
+                        // broken file instead of failing startup.
+                        final JsonParseException reported = parseException instanceof JsonParseException jsonParseException
+                                ? jsonParseException
+                                : new JsonParseException("Could not parse the Cesium config: " + parseException, parseException);
+                        writeBack = this.quarantineBrokenConfig(configFile, reported);
+                    }
                 }
             }
 
@@ -229,6 +245,14 @@ public class CesiumConfig {
             final Path parent = configFile.getParent();
 
             try {
+                final String serialized = this.gson.toJson(config, CesiumConfig.class);
+
+                // The loader used to rewrite the file on every start even when nothing changed. Skip the replace
+                // when the text already matches; this also avoids the power-loss window of a needless rename.
+                if (rawConfig != null && rawConfig.equals(serialized)) {
+                    return config;
+                }
+
                 if (parent != null && !Files.isDirectory(parent)) {
                     Files.createDirectories(parent);
                 }
@@ -244,14 +268,33 @@ public class CesiumConfig {
                         configFile.getFileName() + ".", ".tmp");
 
                 try {
-                    try (final BufferedWriter bufferedWriter = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-                        this.gson.toJson(config, CesiumConfig.class, bufferedWriter);
+                    // Force the temp file before the atomic move: without fsync a power loss after the rename can
+                    // expose a zero-length or truncated config, which the next start quarantines and replaces by
+                    // defaults (resetting disable_compression and locking an uncompressed world out).
+                    try (final FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE,
+                            StandardOpenOption.TRUNCATE_EXISTING)) {
+                        final ByteBuffer buffer = StandardCharsets.UTF_8.encode(serialized);
+
+                        while (buffer.hasRemaining()) {
+                            channel.write(buffer);
+                        }
+
+                        channel.force(true);
                     }
 
                     try {
                         Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                     } catch (final AtomicMoveNotSupportedException notAtomic) {
                         Files.move(temp, configFile, StandardCopyOption.REPLACE_EXISTING);
+                    }
+
+                    if (parent != null) {
+                        // Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel.
+                        try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                            directory.force(true);
+                        } catch (final IOException | RuntimeException ignored) {
+                            // The file contents themselves are already forced.
+                        }
                     }
                 } finally {
                     Files.deleteIfExists(temp);

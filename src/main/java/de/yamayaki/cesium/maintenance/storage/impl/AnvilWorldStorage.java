@@ -557,10 +557,27 @@ public class AnvilWorldStorage {
         try {
             writer.accept(temp);
 
+            // Force the temp file before the atomic move. Without this a power loss after the rename can expose
+            // a zero-length/truncated exported player file - the only Anvil copy once Cesium is removed.
+            try (final FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+
             try {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (final AtomicMoveNotSupportedException notAtomic) {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+
+            final Path parent = target.getParent();
+
+            if (parent != null) {
+                // Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel.
+                try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                    directory.force(true);
+                } catch (final IOException | RuntimeException ignored) {
+                    // The file contents themselves are already forced.
+                }
             }
         } catch (final IOException | RuntimeException failure) {
             try {
@@ -612,7 +629,7 @@ public class AnvilWorldStorage {
                 }
 
                 if (!attributes.isRegularFile()) {
-                    return null;
+                    throw new IOException("Player data path " + savePath + " exists but is not a regular file");
                 }
 
                 return MCHelper.readCompressedNbt(savePath);
@@ -663,7 +680,7 @@ public class AnvilWorldStorage {
                 }
 
                 if (!attributes.isRegularFile()) {
-                    return null;
+                    throw new IOException("Player JSON path " + savePath + " exists but is not a regular file");
                 }
 
                 return Files.readString(savePath, StandardCharsets.UTF_8);

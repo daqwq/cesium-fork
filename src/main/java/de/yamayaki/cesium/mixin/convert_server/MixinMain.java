@@ -253,8 +253,9 @@ public class MixinMain {
             return; // Fully converted (or brand new): nothing to do, the normal open path takes over.
         }
 
-        LOGGER.info("auto_convert is enabled and the world is still in vanilla Anvil format - converting it to "
-                + "Cesium before the server starts (a re-run only fills missing records)");
+        LOGGER.info("auto_convert is enabled and part of the world is still in vanilla Anvil format - converting it "
+                + "to Cesium before the server starts (already converted parts are kept as they are; only "
+                + "interrupted, empty or still vanilla data is filled)");
 
         doWorldConversion(AbstractTask.Task.TO_CESIUM, levelAccess, registryAccess);
     }

@@ -153,4 +153,6 @@
 
 ## 5. GitHub 与 F 盘备份
 
-<!-- filled after publish and F sync -->
+- **GitHub**（`daqwq/cesium-fork`，2026-12-31）：共 **49 个 Release、196 个附件**（历史 0.3.17–0.3.22 各 7 共 42 个全部保留，新建 7 个 `0.3.23` Release 各 4 附件）；0.3.23 的 28 个附件 sha256 digest 与桌面/本地文件全部一致；7 个分支 HEAD 与本地发布仓一致；7 个 0.3.23 标签指向正确提交（`mc/26.4` 双提交 `0.3.23+26.4` / `0.3.23+26.4.1`）；`main` 含 `docs/R69-AUDIT-FIX.md`、`docs/R68-AUDIT-FIX.md`、`docs/R67-AUDIT-FIX.md`、`USAGE.md`、`CHANGELOG.md`，`MOD-DESCRIPTION.md` 与 `PUBLISHING.md` 为 404（`e2e/r69/verify_github.py` → `e2e/r69/logs/verify-github.log`，`VERIFY_GITHUB_OK`）。
+- **发布过程说明**：本轮默认 HTTP/2 git push 在分支推送时 `Connection was reset`/长时间挂起；改用 `git -c http.sslVerify=false -c http.version=HTTP/1.1` 后 main + 6 分支推送数秒成功（`tools/publish_github.py` 的 `git_auth` 已加入 `-c http.version=HTTP/1.1`）；7 个 0.3.23 标签用 GitHub API 创建并核对 sha，随后 `python tools/publish_github.py --skip-git-push` 完成 7 个 Release 创建与 28 个附件上传（`e2e/r69/logs/publish-github-releases.log`，`PUBLISH_GITHUB_OK`）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：`tools/sync_f_backup.py` 输出 `F_BACKUP_SYNC_OK`；七个 MC 目录顶层为 `0.3.23+<mc>` 的 8 文件，原 `0.3.22` 已归档为 `<mc>/0.3.22/`（每个 MC 目录现有顶层 + `0.3.17`–`0.3.22` 共 7 套，合计 **49 套目录**）；根 `USAGE.md` 与桌面一致；全部 49 个目录 `sha256sum -c SHA256SUMS.txt` 通过、每套恰好 8 文件且无 `PUBLISHING.md`/`USAGE.md`、当前版本文件与桌面逐字节 SHA 一致。本轮 123云盘 F 盘曾处于未挂载状态，重新挂载/重启挂载器后完成同步；`tools/sync_f_backup.py` 在归档不完整需从顶层重建前先校验顶层自身 `SHA256SUMS.txt`，避免瞬时全 0/错读覆盖归档。

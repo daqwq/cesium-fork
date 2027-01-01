@@ -71,7 +71,20 @@ public class FileHelper {
 
     @SuppressWarnings("resource")
     public static <T> Stream<T> traverseFiles(final @NotNull Path searchPath, final @NotNull PathMapper<T> pathMapper, final @NotNull Rule... rules) throws IOException {
-        if (!Files.isDirectory(searchPath)) {
+        final BasicFileAttributes attributes;
+
+        try {
+            attributes = Files.readAttributes(searchPath, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
+            return Stream.empty();
+        }
+
+        // R73: Files.isDirectory swallows attribute-read failures and answers false, so an existing but
+        // unreadable source/target directory looked exactly like an absent one: getAllKeys() enumerated no
+        // records for it, nothing was counted as skipped and the conversion completed "successfully" without
+        // them (a later MIRROR export then removed the remaining Anvil copies). Only genuine absence may mean
+        // "empty"; other inspection failures propagate (traverseFilesSafe turns them into its onError message).
+        if (!attributes.isDirectory()) {
             return Stream.empty();
         }
 

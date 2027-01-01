@@ -44,7 +44,13 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
         this.readLock = readLock;
         this.ownerThread = Thread.currentThread();
 
-        this.hasNext = this.cursor.first();
+        try {
+            this.hasNext = this.cursor.first();
+        } catch (final RuntimeException unreadable) {
+            // R75: positioning a cursor on a damaged page raises an LMDB-level exception; report it through the
+            // corrupt-data path (getIterator closes the cursor/txn/read lock and rethrows this).
+            throw new CorruptDataException("LMDB could not position a stored key cursor (" + unreadable.getMessage() + ")", unreadable);
+        }
     }
 
     /** An exhausted cursor that holds no transaction and releases no lock. */
@@ -65,19 +71,40 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
             throw new NoSuchElementException("No more keys in this cursor");
         }
 
-        final byte[] rawKey = this.cursor.key();
+        final byte[] rawKey;
+
+        try {
+            rawKey = this.cursor.key();
+        } catch (final RuntimeException unreadable) {
+            // R75: a damaged page/record can make LMDB itself fail while reading the key; classify it as corrupt
+            // data like KVDatabase.getValueRaw does instead of escaping as a raw LmdbException that callers only
+            // wrap into a generic "Could not iterate on cursor.".
+            throw new CorruptDataException("LMDB could not read a stored key (" + unreadable.getMessage() + ")", unreadable);
+        }
+
         final K key;
 
         try {
+            if (rawKey == null) {
+                // An existing cursor position must have a key; fail as corrupt data instead of NPE-ing inside
+                // the error-message path below when rawKey.length is evaluated.
+                throw new IllegalArgumentException("the cursor returned no key");
+            }
+
             key = this.serializer.deserialize(rawKey);
         } catch (final RuntimeException malformedKey) {
             // R74: a corrupt key (for example a shortened record from a damaged LMDB page) used to surface as
             // a raw ArrayIndexOutOfBoundsException; report it as corrupt data with the raw key length.
-            throw new CorruptDataException("A stored key could not be decoded (" + rawKey.length
-                    + " byte(s): " + malformedKey.getMessage() + ")", malformedKey);
+            throw new CorruptDataException("A stored key could not be decoded ("
+                    + (rawKey == null ? 0 : rawKey.length) + " byte(s): " + malformedKey.getMessage() + ")", malformedKey);
         }
 
-        this.hasNext = this.cursor.next();
+        try {
+            this.hasNext = this.cursor.next();
+        } catch (final RuntimeException unreadable) {
+            // R75: advancing to the next entry can hit the same damaged pages; classify it as corrupt data.
+            throw new CorruptDataException("LMDB could not advance a stored key cursor (" + unreadable.getMessage() + ")", unreadable);
+        }
 
         return key;
     }

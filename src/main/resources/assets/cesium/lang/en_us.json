@@ -23,6 +23,7 @@
   "cesium.work.skipped": "Skipped %s unreadable record(s); the source data was kept",
   "cesium.refusal.incomplete": "The conversion of %s did not finish (its .converting marker is still present). Opening it now would show an empty or incomplete world. Resume it from the Cesium Maintenance screen with 'Anvil -> Cesium', or delete the database and its marker once you are sure the data is not needed. If the task failed rather than being cancelled by you, and converting again still fails, the database file may be corrupted: delete the corrupted database file (keep the Anvil source files) and try again.",
   "cesium.refusal.empty_leftover": "%s exists but holds no committed record while the vanilla Anvil data is still present. This is usually the empty database left behind by an interrupted conversion. Run 'Anvil -> Cesium' again to resume it (existing records are kept), or delete the empty database first.",
+  "cesium.refusal.unreadable": "Could not inspect the world data: %s. Check the access permissions of the world folder (or close other programs locking it) and try again.",
   "cesium.work.title_failed": "Cesium maintenance task failed",
   "cesium.work.title_skipped": "Cesium maintenance finished with records skipped",
   "cesium.work.progress_failed": "Progress: halted (%s / %s)",

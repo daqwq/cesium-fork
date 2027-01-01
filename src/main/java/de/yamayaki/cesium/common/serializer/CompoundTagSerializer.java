@@ -52,6 +52,14 @@ public class CompoundTagSerializer implements ISerializer<CompoundTag>, IScannab
         // already reject a valid prefix followed by garbage; scan() (used by scanChunk / KVDatabase.scan) did
         // not, so a damaged record could be rejected on load yet silently accepted by a scan. Match both other
         // paths so the same corruption is quarantined here too.
+        // R74: NbtIo.parse stops at the first byte when the visitor HALTs on the root entry (CollectFields does
+        // that for a non-compound root), so a 1-byte corrupt value was fully "consumed" and accepted by scan()
+        // although deserialize() rejects it. Require the compound root tag up front, like NbtIo.read.
+        if (input.length < 1 || (input[0] & 0xFF) != 10) {
+            throw new IOException("Root tag must be a named compound tag (found "
+                    + (input.length < 1 ? "no tag" : "type " + (input[0] & 0xFF)) + ")");
+        }
+
         final DataInputStream stream = new DataInputStream(new ByteArrayInputStream(input));
 
         try {

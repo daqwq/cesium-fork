@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSource;
 import de.yamayaki.cesium.common.ServerLevelLifecycle;
+import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import de.yamayaki.cesium.common.Throwables;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -78,8 +79,9 @@ public abstract class MixinMinecraftServer {
 
     /**
      * Tracks databases opened while ServerLevel constructors run. If createLevels fails after one or more
-     * databases were opened, vanilla never closes the half-constructed levels (they are not in levels yet),
-     * leaving their LMDB environments mapped and maintenance blocked until process exit.
+     * databases were opened, the databases of half-constructed levels (not in levels yet) are closed here;
+     * databases of levels vanilla already installed in {@code levels} before the failure stay open and are closed
+     * by the level / stopServer as usual (R73).
      */
     @WrapMethod(method = "createLevels")
     private void cesium$wrapCreateLevels(final Operation<Void> original) {
@@ -89,7 +91,7 @@ public abstract class MixinMinecraftServer {
             original.call();
             ServerLevelLifecycle.finishSuccess();
         } catch (final Throwable failure) {
-            final Throwable cleanupFailure = ServerLevelLifecycle.closeOnFailure();
+            final Throwable cleanupFailure = ServerLevelLifecycle.closeOnFailure(this.levels::containsValue);
 
             if (cleanupFailure != null) {
                 Throwables.addSuppressedQuietly(failure, cleanupFailure);
@@ -155,6 +157,47 @@ public abstract class MixinMinecraftServer {
             if (this.saveExecutor != null) {
                 this.saveExecutor.shutdown();
                 this.saveExecutor = null;
+            }
+
+            // R73: also close level databases when stopServer threw before (or inside) its own level-close loop.
+            this.cesium$closeRemainingLevelDatabases();
+        }
+    }
+
+    /**
+     * Closes every level database that is still open after {@code stopServer} returned or threw (R73). Normally
+     * each {@code ServerLevel.close()} closes its own database, but when stopServer throws earlier (a failed
+     * save/synchronize join, a RuntimeException inside the close loop) the remaining levels keep their LMDB
+     * environments mapped, their staged writes uncommitted and maintenance tasks refused for the world. Closing
+     * an already closed instance is a no-op, so this also runs harmlessly after a normal stop.
+     */
+    @Unique
+    private void cesium$closeRemainingLevelDatabases() {
+        if (this.levels == null) {
+            return;
+        }
+
+        for (final ServerLevel level : this.levels.values()) {
+            try {
+                final LMDBInstance storage = ((DatabaseSource) level).cesium$getStorage();
+
+                if (storage == null) {
+                    continue;
+                }
+
+                storage.close();
+
+                if (storage.closeFlushFailed()) {
+                    LOGGER.error("Closing the database of level {} during server stop could not commit staged changes",
+                            level.dimension());
+                }
+
+                if (!storage.teardownComplete()) {
+                    LOGGER.error("Closing the database of level {} during server stop left its environment mapped",
+                            level.dimension());
+                }
+            } catch (final Throwable closeFailure) {
+                LOGGER.error("Could not close the database of level {} during server stop", level.dimension(), closeFailure);
             }
         }
     }

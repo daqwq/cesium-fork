@@ -112,13 +112,17 @@ public class LMDBInstance {
             throw new IllegalArgumentException("At least one database spec is required to open " + databasePath);
         }
 
-        boolean freshFile = !Files.exists(databasePath);
-        if (!freshFile) {
-            try {
-                freshFile = Files.size(databasePath) == 0L;
-            } catch (final java.io.IOException ignored) {
-                freshFile = false;
-            }
+        // R73: Files.exists answers false on an attribute-read failure, so an existing (for example just
+        // compacted) database could be taken for a brand-new file and its map size silently grown back to the
+        // initial size. Only NoSuchFileException means "new"; other inspection failures keep the current size.
+        boolean freshFile;
+
+        try {
+            freshFile = Files.readAttributes(databasePath, java.nio.file.attribute.BasicFileAttributes.class).size() == 0L;
+        } catch (final java.nio.file.NoSuchFileException absent) {
+            freshFile = true;
+        } catch (final java.io.IOException unreadable) {
+            freshFile = false;
         }
 
         final Env.Builder<byte[]> opened = Env.create(ByteArrayProxy.PROXY_BA)

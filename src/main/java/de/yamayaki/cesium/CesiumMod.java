@@ -745,21 +745,48 @@ public class CesiumMod implements ModInitializer {
 
     /** Whether this directory holds any of the things a dimension storage directory contains. */
     private static boolean looksLikeDimensionStorage(final Path directory) {
-        if (Files.isDirectory(directory.resolve("region"))
-                || Files.isDirectory(directory.resolve("poi"))
-                || Files.isDirectory(directory.resolve("entities"))) {
+        if (isDirectoryOrUnreadable(directory.resolve("region"))
+                || isDirectoryOrUnreadable(directory.resolve("poi"))
+                || isDirectoryOrUnreadable(directory.resolve("entities"))) {
             return true;
         }
 
-        if (Files.exists(directory.resolve("chunks.db"))
-                || Files.exists(directory.resolve("chunks.uncompressed.db"))) {
+        if (existsOrUnreadable(directory.resolve("chunks.db"))
+                || existsOrUnreadable(directory.resolve("chunks.uncompressed.db"))) {
             return true;
         }
 
         // A killed conversion between writing the marker and creating the database can leave only a marker
         // behind. The server openRefusal refuses such a directory as IN_PROGRESS, so the pre-check must find it too (R46C-02).
-        return Files.exists(directory.resolve("chunks.db.converting"))
-                || Files.exists(directory.resolve("chunks.uncompressed.db.converting"));
+        // R73: attribute-read failures count as "looks like dimension storage" (fail-closed). Files.exists and
+        // Files.isDirectory answered false for an unreadable path, so the client pre-check silently skipped the
+        // dimension and the integrated server failed with a crash report instead of the recoverable screen.
+        return existsOrUnreadable(directory.resolve("chunks.db.converting"))
+                || existsOrUnreadable(directory.resolve("chunks.uncompressed.db.converting"));
+    }
+
+    /** R73: like {@code Files.isDirectory}, but an unreadable path counts as a directory (only absence is false). */
+    private static boolean isDirectoryOrUnreadable(final Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class).isDirectory();
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not inspect {} while looking for dimension data; assuming it is a directory", path, unreadable);
+
+            return true;
+        }
+    }
+
+    /** R73: like {@code Files.exists}, but an unreadable path counts as existing (only absence is false). */
+    private static boolean existsOrUnreadable(final Path path) {
+        try {
+            return FileHelper.existsStrict(path);
+        } catch (final UncheckedIOException unreadable) {
+            LOGGER.warn("Could not inspect {} while looking for dimension data; assuming it exists", path, unreadable);
+
+            return true;
+        }
     }
 
     /**
@@ -771,16 +798,22 @@ public class CesiumMod implements ModInitializer {
     public static boolean isCesiumWorld(final LevelStorageSource.LevelStorageAccess levelAccess) {
         try {
             for (final Path dimensionPath : allDimensionStoragePaths(levelAccess)) {
-                if (Files.exists(dimensionPath.resolve(dbFileName("chunks")))
-                        || Files.exists(dimensionPath.resolve(otherDbFileName("chunks")))) {
+                if (FileHelper.existsStrict(dimensionPath.resolve(dbFileName("chunks")))
+                        || FileHelper.existsStrict(dimensionPath.resolve(otherDbFileName("chunks")))) {
                     return true;
                 }
             }
 
             final Path playerRoot = levelAccess.getLevelPath(LevelResource.PLAYER_DATA_DIR).getParent();
 
-            return Files.exists(playerRoot.resolve(dbFileName("players")))
-                    || Files.exists(playerRoot.resolve(otherDbFileName("players")));
+            return FileHelper.existsStrict(playerRoot.resolve(dbFileName("players")))
+                    || FileHelper.existsStrict(playerRoot.resolve(otherDbFileName("players")));
+        } catch (final UncheckedIOException unreadable) {
+            // R73: attribute-read failures used to answer false ("not a Cesium world") because Files.exists
+            // swallows them; fail closed like the other guards and assume the world does use Cesium.
+            LOGGER.warn("Could not decide whether the world already uses Cesium; assuming it does", unreadable);
+
+            return true;
         } catch (final Throwable undecidable) {
             LOGGER.warn("Could not decide whether the world already uses Cesium; assuming it does not", undecidable);
 
@@ -904,23 +937,29 @@ public class CesiumMod implements ModInitializer {
     }
 
     /**
-     * Whether a Cesium -&gt; Anvil export may skip this database entirely (R72): there is no database in either
-     * compression format, no conversion marker and no skipped-record manifest, and no vanilla data either.
+     * Whether a Cesium -&gt; Anvil export may skip this database entirely (R72/R73): there is no database in
+     * either compression format, no conversion marker and nothing on the vanilla side worth exporting either.
      * <p>
      * A dimension that is registered but was never generated (a new datapack or mod dimension before the first
      * start) or whose folder was removed holds nothing on both sides. Opening it as a conversion source used to
      * fail the whole export ("There is no Cesium database at ..."), although there was nothing to export.
      * Vanilla data without a database is NOT "nothing to export": it is an unconverted unit whose export would
-     * delete that data, so it keeps failing closed.
+     * delete that data, so it keeps failing closed. R73: a leftover {@code .skipped} manifest next to a missing
+     * database does not make the unit exportable (the records it protects live in the Anvil files, if anywhere),
+     * and for dimensions "vanilla data" means allocated chunks ({@link #hasVanillaChunkRecords}), not empty
+     * {@code .mca} shells - both used to abort an export of a world that held nothing to export there.
      */
     public static boolean hasNothingToExport(final @NotNull Path dbBasePath, final @NotNull String dbName) {
         for (final String name : new String[]{dbFileName(dbName), otherDbFileName(dbName)}) {
             final Path base = dbBasePath.resolve(name);
 
-            if (FileHelper.existsStrict(base) || FileHelper.existsStrict(conversionMarker(base))
-                    || FileHelper.existsStrict(base.resolveSibling(name + ".skipped"))) {
+            if (FileHelper.existsStrict(base) || FileHelper.existsStrict(conversionMarker(base))) {
                 return false;
             }
+        }
+
+        if ("chunks".equals(dbName)) {
+            return !hasVanillaChunkRecords(dbBasePath);
         }
 
         return !hasVanillaAnvilData(dbBasePath, dbName);
@@ -1282,13 +1321,30 @@ public class CesiumMod implements ModInitializer {
     }
 
     /**
-     * Inspects {@code dbFile} read-only: {@link RecordState#EMPTY} when no named sub-database holds a record,
+     * Inspects {@code dbFile} read-only: {@link RecordState#EMPTY} when no named sub-database holds a record (or
+     * the file is zero bytes long, R73: it holds no record and the read-only open would fail on it),
      * {@link RecordState#PRESENT} when one does, {@link RecordState#UNREADABLE} when the file could not be
      * inspected at all. The open guard treats UNREADABLE as "not empty", so a damaged-but-populated database is
      * never refused as an interrupted conversion; the conversion task uses it (R72) to tell a finished
      * conversion from a file it must open and report.
      */
     private static RecordState committedRecordsState(final Path dbFile) {
+        // R73: a zero-length file is not a valid LMDB environment. The read-only inspection below fails on it
+        // and reported UNREADABLE ("has data"), so the open guard accepted a world whose database file was empty
+        // while LMDBInstance treats the same zero-size file as a fresh database it initializes. The Anvil data
+        // next to it was then hidden behind a brand-new empty Cesium database. An empty file holds no record.
+        try {
+            if (Files.size(dbFile) == 0L) {
+                return RecordState.EMPTY;
+            }
+        } catch (final NoSuchFileException absent) {
+            return RecordState.EMPTY;
+        } catch (final IOException unreadable) {
+            LOGGER.debug("Could not measure {} while checking for committed data; assuming it is not empty", dbFile, unreadable);
+
+            return RecordState.UNREADABLE;
+        }
+
         Env<byte[]> env = null;
 
         try {

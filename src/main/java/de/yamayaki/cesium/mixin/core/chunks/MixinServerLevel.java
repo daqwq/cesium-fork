@@ -45,7 +45,7 @@ public class MixinServerLevel implements DatabaseSource {
         final LMDBInstance opened = CesiumMod.openWorldDB(levelStorageAccess.getDimensionPath(resourceKey));
         this.database = opened;
         // Tracked by the createLevels wrapper: if this constructor throws later, vanilla never calls close().
-        ServerLevelLifecycle.register(opened);
+        ServerLevelLifecycle.register(this, opened);
     }
 
     /**

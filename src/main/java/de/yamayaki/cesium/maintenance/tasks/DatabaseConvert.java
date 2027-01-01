@@ -105,9 +105,9 @@ public class DatabaseConvert extends AbstractTask {
         final Map<String, Set<Object>> retriedRecords = finishedBefore ? this.skippedRecordsToRetry(dbFile, "player data") : null;
 
         if (finishedBefore && retriedRecords == null) {
-            this.currentElement.set(0);
-            this.totalElements.set(0);
-
+            // R76: do not reset the progress counters here. A trailing already-finished unit used to zero the
+            // counts of everything processed earlier, so the final screen/CLI reported 0 / 0 for a run that had
+            // copied records; an untouched task still reads 0 / 0 because copyAllElements sets them.
             return;
         }
 
@@ -133,8 +133,7 @@ public class DatabaseConvert extends AbstractTask {
                 final IPlayerStorage _new = this.pStorage(storagePath, false)
         ) {
             targetOpened = true;
-            copyAllElements(_old, _new);
-            completed = !this.cancelled() && !this.failed();
+            completed = copyAllElements(_old, _new) && !this.failed();
         } catch (final Throwable t) {
             phaseFailure = new RuntimeException("Could not copy all player data.", t);
         } finally {
@@ -252,9 +251,7 @@ public class DatabaseConvert extends AbstractTask {
         // either side; opening it as a conversion source used to fail the whole export.
         if (this.task == Task.TO_ANVIL && CesiumMod.hasNothingToExport(storagePath, "chunks")) {
             LOGGER.info("Skipping {}: there is no Cesium database and no vanilla data to export", storagePath);
-            this.currentElement.set(0);
-            this.totalElements.set(0);
-
+            // R76: keep the last processed counters (see the finishedBefore branch).
             return;
         }
 
@@ -263,9 +260,9 @@ public class DatabaseConvert extends AbstractTask {
         final Map<String, Set<Object>> retriedRecords = finishedBefore ? this.skippedRecordsToRetry(dbFile, "level data") : null;
 
         if (finishedBefore && retriedRecords == null) {
-            this.currentElement.set(0);
-            this.totalElements.set(0);
-
+            // R76: do not reset the progress counters here. A trailing already-finished unit used to zero the
+            // counts of everything processed earlier, so the final screen/CLI reported 0 / 0 for a run that had
+            // copied records; an untouched task still reads 0 / 0 because copyAllElements sets them.
             return;
         }
 
@@ -287,8 +284,7 @@ public class DatabaseConvert extends AbstractTask {
                 final IDimensionStorage _new = this.cStorage(storagePath, false)
         ) {
             targetOpened = true;
-            copyAllElements(_old, _new);
-            completed = !this.cancelled() && !this.failed();
+            completed = copyAllElements(_old, _new) && !this.failed();
         } catch (final Throwable t) {
             phaseFailure = new RuntimeException("Could not copy all level data.", t);
         } finally {
@@ -429,8 +425,11 @@ public class DatabaseConvert extends AbstractTask {
         // side without the stale-temp cleanup: this pass only counts and must not modify anything before the copy
         // phase runs (same invariant as the dimension side below).
         if (!CesiumMod.hasNothingToExport(playerRoot, "players")) {
+            final Set<Object> protectedKeys = this.mirrorProtectedKeys(
+                    playerRoot.resolve(CesiumMod.dbFileName("players")), "the Anvil player data");
+
             try (final IPlayerStorage players = new AnvilWorldStorage.PlayerStorage(playerRoot, false)) {
-                targetRecords += players.getAllKeys().size();
+                targetRecords += players.getAllKeys().stream().filter(key -> !protectedKeys.contains(key)).count();
             } catch (final Exception e) {
                 throw this.guardCountingFailed("the Anvil player data", e);
             }
@@ -441,11 +440,14 @@ public class DatabaseConvert extends AbstractTask {
                 continue;
             }
 
+            final Set<Object> protectedKeys = this.mirrorProtectedKeys(
+                    dimensionPath.resolve(CesiumMod.dbFileName("chunks")), "the Anvil data of " + dimensionPath);
+
             // The target side is only COUNTED here - it must not be written to or cleaned up
             // before the copy phase runs. Opening it with cleanup enabled would delete the
             // empty region files the copy is about to fill.
             try (final IDimensionStorage dimension = this.cStorage(dimensionPath, false, false)) {
-                targetRecords += dimension.getAllKeys().size();
+                targetRecords += dimension.getAllKeys().stream().filter(key -> !protectedKeys.contains(key)).count();
             } catch (final Exception e) {
                 throw this.guardCountingFailed("the Anvil data of " + dimensionPath, e);
             }
@@ -549,6 +551,26 @@ public class DatabaseConvert extends AbstractTask {
 
     private static Path skippedManifest(final Path dbFile) {
         return dbFile.resolveSibling(dbFile.getFileName().toString() + ".skipped");
+    }
+
+    /**
+     * R76: the keys protected by this unit's skipped-record manifest, used by the empty-source export guard.
+     * An all-skipped conversion leaves an EMPTY database whose manifest already protects every Anvil record;
+     * counting those protected keys as data that would be deleted refused a safe no-op export with a circular
+     * "delete the empty database first" message. A damaged manifest still fails closed through the caller.
+     */
+    private Set<Object> mirrorProtectedKeys(final Path dbFile, final String unit) {
+        final Set<Object> protectedKeys = new LinkedHashSet<>();
+
+        try {
+            for (final Set<Object> keys : readSkippedManifest(skippedManifest(dbFile)).values()) {
+                protectedKeys.addAll(keys);
+            }
+        } catch (final Exception failure) {
+            throw this.guardCountingFailed(unit + " skipped-record manifest", failure);
+        }
+
+        return protectedKeys;
     }
 
     private void prepareMirrorProtection(final Path dbFile) {
@@ -808,8 +830,9 @@ public class DatabaseConvert extends AbstractTask {
     private static boolean isPlayerKind(final String kind) {
         return IWorldStorage.KIND_PLAYER.equals(kind) || IWorldStorage.KIND_ADVANCEMENTS.equals(kind) || IWorldStorage.KIND_STATISTICS.equals(kind);
     }
-    private <Type> void copyAllElements(final IWorldStorage<Type> source, final IWorldStorage<Type> target) {
+    private <Type> boolean copyAllElements(final IWorldStorage<Type> source, final IWorldStorage<Type> target) {
         final Iterator<Type> iterator;
+        final int elementCount;
 
         {
             final List<Type> elements;
@@ -835,12 +858,13 @@ public class DatabaseConvert extends AbstractTask {
             }
 
             iterator = elements.iterator();
+            elementCount = elements.size();
 
             // Reset the completed counter *before* the total. The other order lets the render thread observe
             // "old completed / new total" for one frame (e.g. 8100 / 1764), which draws the progress bar past
             // the right edge of the screen at every stage change.
             this.currentElement.set(0);
-            this.totalElements.set(elements.size());
+            this.totalElements.set(elementCount);
         }
 
         final int taskCount = Runtime.getRuntime().availableProcessors();
@@ -878,6 +902,12 @@ public class DatabaseConvert extends AbstractTask {
             }
 
             CompletableFuture.allOf(copyTasks.toArray(CompletableFuture[]::new)).join();
+
+            // R76: report whether every element was dispatched and every copy completed. A cancel arriving while
+            // the final join drains the last batch does not make this phase incomplete: all records were copied
+            // and the close below commits them. The old caller-side !cancelled() check then kept the .converting
+            // marker on a complete database, so the next open refused it and a resume re-imported deleted records.
+            return dispatched == elementCount;
         } finally {
             // When a copy failed (or the task was cancelled) the exception above propagates while up to
             // taskCount-1 copies of the last batch are still running. The caller closes both storages in its

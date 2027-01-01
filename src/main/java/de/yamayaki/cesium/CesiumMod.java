@@ -444,6 +444,13 @@ public class CesiumMod implements ModInitializer {
             // produced a perfectly valid empty LMDB file; existence alone therefore is not proof of conversion.
             // Inspect only when vanilla data is still next to it, and never on every healthy open unnecessarily.
             if (hasVanillaAnvilData(dbBasePath, dbName) && databaseHasNoCommittedRecord(dbFile)) {
+                // R76: a conversion that finished leaves the .converted marker. The database can legitimately be
+                // EMPTY later when every record was deleted in game; that must be neither refused as an
+                // interrupted leftover nor re-converted from the stale Anvil snapshot.
+                if (hasCompletedConversionMarker(dbFile)) {
+                    return null;
+                }
+
                 // A completed conversion that skipped every record (all source files unreadable) also leaves an
                 // empty database and no marker, but writes a non-empty skipped-record manifest. The manifest is
                 // the proof that conversion finished and the Anvil source was intentionally preserved; refusing
@@ -842,6 +849,18 @@ public class CesiumMod implements ModInitializer {
         try {
             return Files.readAttributes(path, BasicFileAttributes.class).isDirectory();
         } catch (final NoSuchFileException absent) {
+            try {
+                if (FileHelper.hasDanglingLinkEntry(path)) {
+                    LOGGER.warn("{} exists as a dangling symbolic link; assuming it is a directory", path);
+
+                    return true;
+                }
+            } catch (final UncheckedIOException unreadable) {
+                LOGGER.warn("Could not inspect {} for a dangling symbolic link; assuming it is a directory", path, unreadable);
+
+                return true;
+            }
+
             return false;
         } catch (final IOException unreadable) {
             LOGGER.warn("Could not inspect {} while looking for dimension data; assuming it is a directory", path, unreadable);
@@ -1005,7 +1024,15 @@ public class CesiumMod implements ModInitializer {
             return true;
         }
 
-        return committedRecordsState(dbFile) == RecordState.PRESENT;
+        final RecordState state = committedRecordsState(dbFile);
+
+        if (state == RecordState.PRESENT) {
+            return true;
+        }
+
+        // R76: an empty database is finished when its conversion wrote the completion marker (for example all
+        // records were later removed in game). Older worlds without the marker keep the conservative false.
+        return state == RecordState.EMPTY && hasCompletedConversionMarker(dbFile);
     }
 
     /**
@@ -1069,6 +1096,19 @@ public class CesiumMod implements ModInitializer {
         try {
             attributes = Files.readAttributes(directory, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
+            try {
+                if (FileHelper.hasDanglingLinkEntry(directory)) {
+                    LOGGER.warn("{} exists as a dangling symbolic link; assuming it may contain vanilla data", directory);
+
+                    return true;
+                }
+            } catch (final UncheckedIOException unreadable) {
+                LOGGER.warn("Could not inspect {} for a dangling symbolic link; assuming it may contain vanilla data",
+                        directory, unreadable);
+
+                return true;
+            }
+
             return false;
         } catch (final IOException unreadable) {
             // An existing but unreadable vanilla-data directory must not be mistaken for a fresh world: creating
@@ -1113,6 +1153,18 @@ public class CesiumMod implements ModInitializer {
                     }
                 }
             } catch (final NoSuchFileException absent) {
+                try {
+                    if (FileHelper.hasDanglingLinkEntry(directory)) {
+                        LOGGER.warn("{} exists as a dangling symbolic link; assuming it holds allocated chunks", directory);
+
+                        return true;
+                    }
+                } catch (final UncheckedIOException unreadable) {
+                    LOGGER.warn("Could not inspect {} for a dangling symbolic link; assuming it holds data", directory, unreadable);
+
+                    return true;
+                }
+
                 continue;
             } catch (final IOException | UncheckedIOException | DirectoryIteratorException unreadable) {
                 LOGGER.warn("Could not inspect {} for allocated chunks; assuming it holds data", directory, unreadable);
@@ -1290,6 +1342,21 @@ public class CesiumMod implements ModInitializer {
      * auto-convert path can resume the same conversion (FILL_MISSING) after the user fixes the problem.
      */
     public static void markConversionStarted(final @NotNull Path dbFile) {
+        // R76: starting a new conversion invalidates any earlier conversion-finished marker. Keeping a stale one
+        // next to a database that is about to be (re)built could later expose a partially converted database as
+        // finished if the protective marker disappeared. Retries of a finished database (finishedBefore) never
+        // call markConversionStarted, so they keep their proof.
+        final Path finishedMarker = conversionFinishedMarker(dbFile);
+
+        try {
+            if (Files.deleteIfExists(finishedMarker)) {
+                forceParentDirectory(finishedMarker);
+            }
+        } catch (final IOException failure) {
+            throw new RuntimeException("Could not clear the previous conversion-finished marker " + finishedMarker
+                    + "; refusing to convert without a clean state", failure);
+        }
+
         final Path marker = conversionMarker(dbFile);
         final boolean markerExistedBefore = FileHelper.existsStrict(marker);
 
@@ -1362,34 +1429,89 @@ public class CesiumMod implements ModInitializer {
      */
     public static void markConversionFinished(final @NotNull Path dbFile) {
         final Path marker = conversionMarker(dbFile);
+        final Path finishedMarker = conversionFinishedMarker(dbFile);
 
         try {
+            // R76: persist the completion proof before removing the protective marker. A finished conversion
+            // whose records are later all deleted in game leaves an EMPTY Cesium database next to the preserved
+            // Anvil snapshot; without this marker the open guard refused it as EMPTY_LEFTOVER and the advised
+            // re-conversion ran a full FILL_MISSING that re-imported everything deleted in game. The marker is
+            // only written here and removed by markConversionStarted, so an interrupted conversion cannot carry it.
+            final byte[] payload = "conversion finished\n".getBytes(StandardCharsets.UTF_8);
+
+            try (final FileChannel channel = FileChannel.open(finishedMarker,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                final ByteBuffer buffer = ByteBuffer.wrap(payload);
+
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+
+                channel.force(true);
+            }
+
+            // Make the completion proof durable before the protective marker disappears (fail-safe order).
+            forceParentDirectory(finishedMarker);
+
             if (Files.deleteIfExists(marker)) {
                 // R75: make the removal itself durable (best-effort directory fsync, like markConversionStarted
                 // and the other atomic replacements). Without it a power loss right after a completed conversion
                 // can bring the marker back: the world is then refused as IN_PROGRESS and the next resume takes
                 // the full FILL_MISSING path, re-importing records deleted in game from the stale Anvil snapshot.
-                final Path parent = marker.getParent();
-
-                if (parent != null) {
-                    try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
-                        directory.force(true);
-                    } catch (final IOException | RuntimeException ignored) {
-                        // Best effort: Windows cannot open a directory channel; the marker is already deleted.
-                    }
-                }
+                forceParentDirectory(marker);
             }
         } catch (final IOException failure) {
             // The database writes did finish, but the conversion as a whole is not complete while its protective
             // marker remains. Reporting success here made the GUI/CLI claim that a still-refused world was ready.
-            throw new IllegalStateException("Could not remove the conversion marker for " + dbFile
-                    + " after the data was converted. The world remains protected and will not open until the "
-                    + "marker is removed; run the conversion again after fixing the filesystem problem.", failure);
+            throw new IllegalStateException("Could not mark the conversion as finished for " + dbFile
+                    + " after the data was converted. The world remains protected and will not open until its "
+                    + ".converting marker is removed; run the conversion again after fixing the filesystem problem.", failure);
         }
     }
 
     private static Path conversionMarker(final Path dbFile) {
         return dbFile.resolveSibling(dbFile.getFileName() + ".converting");
+    }
+
+    private static Path conversionFinishedMarker(final Path dbFile) {
+        return dbFile.resolveSibling(dbFile.getFileName() + ".converted");
+    }
+
+    /**
+     * R76: whether the database carries the completion marker written by {@link #markConversionFinished} and is a
+     * non-empty LMDB file. Zero-length databases stay on the conservative EMPTY_LEFTOVER path (R73) so a truncated
+     * file can never be excused by a leftover marker.
+     */
+    private static boolean hasCompletedConversionMarker(final Path dbFile) {
+        if (!FileHelper.existsStrict(conversionFinishedMarker(dbFile))) {
+            return false;
+        }
+
+        try {
+            return Files.size(dbFile) > 0L;
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not measure {} while checking the conversion-finished marker; keeping the conservative "
+                    + "empty-database refusal", dbFile, unreadable);
+
+            return false;
+        }
+    }
+
+    /** Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel. */
+    private static void forceParentDirectory(final @NotNull Path file) {
+        final Path parent = file.getParent();
+
+        if (parent == null) {
+            return;
+        }
+
+        try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+            directory.force(true);
+        } catch (final IOException | RuntimeException ignored) {
+            // The file contents themselves are already forced.
+        }
     }
 
     /**
@@ -1514,6 +1636,19 @@ public class CesiumMod implements ModInitializer {
         try {
             attributes = Files.readAttributes(dimensions, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
+            try {
+                if (FileHelper.hasDanglingLinkEntry(dimensions)) {
+                    LOGGER.warn("{} exists as a dangling symbolic link; assuming the world was converted", dimensions);
+
+                    return true;
+                }
+            } catch (final UncheckedIOException unreadable) {
+                LOGGER.warn("Could not inspect {} for a dangling symbolic link; assuming the world was converted",
+                        dimensions, unreadable);
+
+                return true;
+            }
+
             return false;
         } catch (final IOException unreadable) {
             // Cannot inspect the dimensions folder: assume the world was converted so an empty player database

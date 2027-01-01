@@ -23,6 +23,7 @@
   "cesium.work.skipped": "已跳过 %s 条无法读取的记录（源文件已保留）",
   "cesium.refusal.incomplete": "%s 的转换没有完成（仍存在 .converting 标记）。现在打开会看到空世界或缺少数据的存档。请通过 Cesium 维护界面重新执行“Anvil → Cesium”继续转换，或在确认不需要数据后删除该数据库与标记文件。若刚才并非主动取消、而是任务失败，且重新转换仍失败，则这个数据库文件可能已损坏：请先删除损坏的数据库文件（保留 Anvil 源文件）后再试。",
   "cesium.refusal.empty_leftover": "%s 存在但没有任何已提交的记录，而原版 Anvil 数据仍在。这通常是上一次转换被中断留下的空库。请重新执行“Anvil → Cesium”继续转换（已有记录会保留），或先删除这个空数据库。",
+  "cesium.refusal.unreadable": "无法检查世界数据：%s。请检查世界目录的访问权限，或关闭占用该目录的其他程序后重试。",
   "cesium.work.title_failed": "Cesium 维护任务失败",
   "cesium.work.title_skipped": "Cesium 维护任务已完成，但有记录被跳过",
   "cesium.work.progress_failed": "进度：已中止（%s / %s）",

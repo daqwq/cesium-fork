@@ -5,6 +5,7 @@ import de.yamayaki.cesium.common.lmdb.LMDBInstance;
 import de.yamayaki.cesium.common.spec.PlayerDatabaseSpecs;
 import de.yamayaki.cesium.common.spec.WorldDatabaseSpecs;
 import de.yamayaki.cesium.maintenance.MaintenanceGuard;
+import de.yamayaki.cesium.maintenance.storage.IWorldStorage;
 import org.lmdbjava.ByteArrayProxy;
 import org.lmdbjava.Dbi;
 import org.lmdbjava.Env;
@@ -37,6 +38,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class CesiumMod implements ModInitializer {
@@ -505,10 +507,18 @@ public class CesiumMod implements ModInitializer {
                 return false;
             }
 
+            // R74: only a line of the real skipped-record format (kind<TAB>key, known kind, parsable key - the
+            // grammar DatabaseConvert.readSkippedManifest accepts) proves that a conversion finished. Any
+            // arbitrary text file named <db>.skipped used to exempt an EMPTY_LEFTOVER database and opened a
+            // world with real Anvil data behind an empty Cesium database.
             for (final String line : Files.readAllLines(manifest, StandardCharsets.UTF_8)) {
                 final String trimmed = line.trim();
 
-                if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+
+                if (isSkippedManifestEntry(trimmed)) {
                     return true;
                 }
             }
@@ -522,6 +532,49 @@ public class CesiumMod implements ModInitializer {
 
             return false;
         }
+    }
+
+    /**
+     * Whether {@code line} is one well-formed {@code kind<TAB>key} entry of a skipped-record manifest (R74):
+     * a dimension/player kind and a key that parses as {@code x,z} or a UUID, exactly as DatabaseConvert
+     * reads the manifest.
+     */
+    private static boolean isSkippedManifestEntry(final String line) {
+        final int tab = line.indexOf('\t');
+
+        if (tab < 0) {
+            return false;
+        }
+
+        final String kind = line.substring(0, tab);
+        final String encoded = line.substring(tab + 1);
+
+        try {
+            if (IWorldStorage.KIND_CHUNK.equals(kind) || IWorldStorage.KIND_ENTITY.equals(kind)
+                    || IWorldStorage.KIND_POI.equals(kind)) {
+                final int comma = encoded.indexOf(',');
+
+                if (comma < 0) {
+                    return false;
+                }
+
+                Integer.parseInt(encoded.substring(0, comma));
+                Integer.parseInt(encoded.substring(comma + 1));
+
+                return true;
+            }
+
+            if (IWorldStorage.KIND_PLAYER.equals(kind) || IWorldStorage.KIND_ADVANCEMENTS.equals(kind)
+                    || IWorldStorage.KIND_STATISTICS.equals(kind)) {
+                UUID.fromString(encoded);
+
+                return true;
+            }
+        } catch (final RuntimeException malformed) {
+            return false;
+        }
+
+        return false;
     }
 
     /**
@@ -573,6 +626,22 @@ public class CesiumMod implements ModInitializer {
             final Path playerRoot = levelAccess.getLevelPath(LevelResource.PLAYER_DATA_DIR).getParent();
 
             return refusalComponent(playerRoot, "players");
+        } catch (final UncheckedIOException unreadable) {
+            // R74: openRefusal fails closed on unreadable paths/database files (FileHelper.existsStrict and
+            // committedRecordsState throw), but this blanket handler used to turn every such throw into "no
+            // refusal" - the world was then opened and the integrated server hit the same error on its own
+            // thread (crash report) instead of this recoverable screen.
+            LOGGER.warn("Could not inspect the world data for the Cesium open guard; refusing to open it", unreadable);
+
+            return CesiumText.of("cesium.refusal.unreadable",
+                    "无法检查世界数据：%s。请检查世界目录的访问权限，或关闭占用该目录的其他程序后重试。",
+                    String.valueOf(unreadable.getMessage()));
+        } catch (final IllegalStateException undecidable) {
+            LOGGER.warn("Could not inspect the world database for the Cesium open guard; refusing to open it", undecidable);
+
+            return CesiumText.of("cesium.refusal.unreadable",
+                    "无法检查世界数据：%s。请检查世界目录的访问权限，或关闭占用该目录的其他程序后重试。",
+                    String.valueOf(undecidable.getMessage()));
         } catch (final Throwable t) {
             // A pre-check that can not decide must never break world opening itself; the per-database guards
             // still apply when the storages open.
@@ -666,14 +735,16 @@ public class CesiumMod implements ModInitializer {
                 .normalize()
                 .resolve("dimensions");
 
-        if (!Files.isDirectory(dimensionsRoot)) {
+        // R74: isDirectoryOrUnreadable - only genuine absence is "no custom dimensions"; an unreadable root
+        // must not silently drop every custom dimension from the pre-check / isCesiumWorld.
+        if (!isDirectoryOrUnreadable(dimensionsRoot)) {
             return paths;
         }
 
         try (final var namespaces = Files.list(dimensionsRoot)) {
             final java.util.Set<Path> visited = new java.util.HashSet<>();
 
-            for (final Path namespace : namespaces.filter(Files::isDirectory).toList()) {
+            for (final Path namespace : namespaces.filter(CesiumMod::isDirectoryOrUnreadable).toList()) {
                 collectDimensionDirectories(namespace, paths, 0, visited);
             }
         } catch (final IOException | UncheckedIOException | DirectoryIteratorException e) {
@@ -728,7 +799,7 @@ public class CesiumMod implements ModInitializer {
         }
 
         try (final var children = Files.list(directory)) {
-            for (final Path child : children.filter(Files::isDirectory).toList()) {
+            for (final Path child : children.filter(CesiumMod::isDirectoryOrUnreadable).toList()) {
                 if (DIMENSION_DATA_SUBDIRS.contains(String.valueOf(child.getFileName()))) {
                     continue;
                 }
@@ -953,7 +1024,12 @@ public class CesiumMod implements ModInitializer {
         for (final String name : new String[]{dbFileName(dbName), otherDbFileName(dbName)}) {
             final Path base = dbBasePath.resolve(name);
 
-            if (FileHelper.existsStrict(base) || FileHelper.existsStrict(conversionMarker(base))) {
+            // R74: only database files make a unit exportable here. A .converting marker of the OTHER compression
+            // format (a conversion interrupted before any database was created, followed by a config switch) used
+            // to make the configured-format marker check in the export guard miss and the source open fail with a
+            // misleading counting error. The guard checks the configured format's own marker up front; a marker
+            // alone is nothing to export.
+            if (FileHelper.existsStrict(base)) {
                 return false;
             }
         }

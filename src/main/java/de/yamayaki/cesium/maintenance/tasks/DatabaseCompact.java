@@ -52,6 +52,16 @@ public class DatabaseCompact extends AbstractTask {
         this.currentElement.incrementAndGet();
     }
 
+    /** R76: fail closed when the database path exists only as a dangling symbolic link or behind one. */
+    private static boolean danglingLinkEntry(final Path path) {
+        try {
+            return FileHelper.hasDanglingLinkEntry(path);
+        } catch (final RuntimeException unreadable) {
+            throw new IllegalStateException("Could not inspect " + path
+                    + " for a dangling symbolic link while compacting.", unreadable);
+        }
+    }
+
     private void compactUnit(final Path dbBasePath, final String dbName) {
         if (!this.shouldContinue()) {
             // A cancel between units must not compact (and replace) any further database.
@@ -59,18 +69,27 @@ public class DatabaseCompact extends AbstractTask {
         }
 
         final Path source = dbBasePath.resolve(CesiumMod.dbFileName(dbName));
-        final Path target = dbBasePath.resolve(dbName + ".copy");
         final BasicFileAttributes sourceAttributes;
 
         try {
             sourceAttributes = Files.readAttributes(source, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
+            if (danglingLinkEntry(source)) {
+                throw new IllegalStateException("Cannot compact " + source
+                        + ": the configured Cesium database path exists as a dangling symbolic link or lies behind one.");
+            }
+
             final Path otherFormat = dbBasePath.resolve(CesiumMod.otherDbFileName(dbName));
             final BasicFileAttributes otherAttributes;
 
             try {
                 otherAttributes = Files.readAttributes(otherFormat, BasicFileAttributes.class);
             } catch (final NoSuchFileException alsoAbsent) {
+                if (danglingLinkEntry(otherFormat)) {
+                    throw new IllegalStateException("Cannot compact " + dbBasePath + ": " + otherFormat
+                            + " exists as a dangling symbolic link or lies behind one.");
+                }
+
                 LOGGER.warn("Skipping compaction of {}, no Cesium database present.", dbBasePath.getFileName());
                 return;
             } catch (final IOException unreadable) {
@@ -96,6 +115,23 @@ public class DatabaseCompact extends AbstractTask {
         if (!sourceAttributes.isRegularFile()) {
             throw new IllegalStateException("Cannot compact " + source + ": the path exists but is not a regular file.");
         }
+
+        // R76: compact the real file behind a symbolic-link database path. The LMDB open and mdb_env_copy follow
+        // the link to its target, but Files.move over the link path replaces the symlink entry itself on POSIX
+        // and leaves the real database (on the other disk the user linked it to) stale. Resolve the link and
+        // keep the .copy next to the real file so the atomic replace replaces the real database and the link
+        // stays valid.
+        final Path realSource;
+        final Path target;
+
+        try {
+            realSource = source.toRealPath();
+        } catch (final IOException unresolved) {
+            throw new IllegalStateException("Cannot resolve the real path of the Cesium database " + source
+                    + " while compacting " + dbBasePath + ".", unresolved);
+        }
+
+        target = realSource.resolveSibling(dbName + ".copy");
 
         // R46-06: compact through an EXCLUSIVE instance that is not published in the shared OPEN_DATABASES
         // table. The task may only run while the world is provably closed (MaintenanceGuard refuses a task
@@ -135,7 +171,7 @@ public class DatabaseCompact extends AbstractTask {
                         + source.getFileName());
             }
 
-            FileHelper.atomicReplace(target, source);
+            FileHelper.atomicReplace(target, realSource);
         } catch (final Throwable t) {
             throw new RuntimeException("Failed to compact " + source.getFileName() + ".", t);
         } finally {

@@ -21,9 +21,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.file.FileAlreadyExistsException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -271,10 +274,42 @@ public class KVDatabase<K, V> {
             // per read, which used to grow the directory without any bound.
             final Path target = directory.resolve(this.specName + "-" + toHex(this.keySerializer.serialize(key)) + "-" + digestHex(raw) + ".bin");
 
+            // R76: write the quarantine copy through a unique temp file, force it to disk and atomically move it
+            // into the content-derived target name. Plain Files.write(CREATE_NEW) is not atomic: a crash or short
+            // write could leave a partial file at that name, and every later read kept the truncated copy because
+            // CREATE_NEW saw the name was taken. Re-running the read now replaces any existing copy with the
+            // complete bytes atomically (same key + same payload digest means the same bytes).
+            final Path temp = Files.createTempFile(directory, target.getFileName().toString() + ".", ".tmp");
+
             try {
-                Files.write(target, raw, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            } catch (final FileAlreadyExistsException alreadySetAside) {
-                // Same bytes are already on disk; nothing to keep, and never truncate the existing copy.
+                try (final FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE,
+                        StandardOpenOption.TRUNCATE_EXISTING)) {
+                    final ByteBuffer buffer = ByteBuffer.wrap(raw);
+
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer);
+                    }
+
+                    channel.force(true);
+                }
+
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (final AtomicMoveNotSupportedException notAtomic) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+
+                try (final FileChannel directoryChannel = FileChannel.open(directory, StandardOpenOption.READ)) {
+                    directoryChannel.force(true);
+                } catch (final IOException | RuntimeException ignored) {
+                    // Best effort: Windows cannot open a directory channel; the quarantine bytes are forced.
+                }
+            } finally {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (final IOException ignored) {
+                    // Best effort cleanup; the target copy is already durable.
+                }
             }
 
             LOGGER.error("Unreadable value for key {} in '{}'; the raw bytes were kept at {}", key, this.specName, target, cause);

@@ -3,6 +3,7 @@ package de.yamayaki.cesium.mixin.core.players;
 import com.llamalad7.mixinextras.sugar.Local;
 import de.yamayaki.cesium.CesiumMod;
 import de.yamayaki.cesium.accessor.DatabaseSetter;
+import de.yamayaki.cesium.accessor.PlayerDatabaseHolder;
 import de.yamayaki.cesium.accessor.DatabaseSource;
 import de.yamayaki.cesium.accessor.PlayerStatsAccess;
 import de.yamayaki.cesium.common.lmdb.LMDBInstance;
@@ -52,6 +53,13 @@ public class MixinPlayerList implements DatabaseSource {
 
         ((DatabaseSetter) this.playerIo)
                 .cesium$setStorage(this.database);
+
+        if (minecraftServer instanceof PlayerDatabaseHolder holder) {
+            // R73: the server keeps a reference until stopServer so the database is closed even when this list
+            // (for example DedicatedPlayerList, which loads its ban lists after super(...) returned) never gets
+            // installed through setPlayerList.
+            holder.cesium$setPendingPlayerDatabase(this.database);
+        }
     }
 
     @Inject(

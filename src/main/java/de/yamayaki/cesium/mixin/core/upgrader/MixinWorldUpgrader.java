@@ -300,21 +300,23 @@ public abstract class MixinWorldUpgrader {
         ((DatabaseSetter) this.storage).cesium$setStorage(dbInstance);
         ((SpecificationSetter) this.storage).cesium$setSpec(databaseSpec);
 
-        final Map<String, List<ChunkPos>> regionList = new HashMap<>();
+        final List<ChunkPos> allChunks = new ArrayList<>();
 
         try (final SerializingCursor<ChunkPos> crs = dbInstance.getDatabase(databaseSpec).getIterator()) {
             while (crs.hasNext()) {
-                final ChunkPos chunkPos = crs.next();
-                final String regionKey = chunkPos.getRegionX() + "." + chunkPos.getRegionZ();
-
-                regionList.computeIfAbsent(regionKey, key -> new ArrayList<>()).add(chunkPos);
+                allChunks.add(crs.next());
             }
         } catch (final Throwable t) {
             throw new RuntimeException("Could not iterate on cursor.", t);
         }
 
-        final List<net.minecraft.util.worldupdate.FileToUpgrade> upgraded = regionList.values().stream()
-                .map(list -> new net.minecraft.util.worldupdate.FileToUpgrade(null, list))
+        // R74: one FileToUpgrade per chunk. Vanilla RegionStorageUpgrader.upgrade() stops calling
+        // processOnePosition for the REST of a FileToUpgrade's chunks as soon as one call returns false - and
+        // tryProcessOnePosition returns false for any chunk that needs no fix (a current DataVersion chunk).
+        // Grouping a whole region into one entry therefore upgraded a mixed-version region only up to its first
+        // up-to-date chunk; one entry per chunk lets every chunk start with its own flag.
+        final List<net.minecraft.util.worldupdate.FileToUpgrade> upgraded = allChunks.stream()
+                .map(chunkPos -> new net.minecraft.util.worldupdate.FileToUpgrade(null, List.of(chunkPos)))
                 .toList();
 
         // Restore the accounting vanilla's getFilesToProcess performs and this redirect replaced. upgrade()

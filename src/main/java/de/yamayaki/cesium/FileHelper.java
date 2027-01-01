@@ -6,11 +6,13 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -59,6 +61,19 @@ public class FileHelper {
                     source, target);
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
         }
+
+        // R74: force the parent directory so the rename itself (the new directory entry) reaches stable
+        // storage, like the other atomic replacements in this mod (skipped manifest, Anvil player files,
+        // conversion marker). R72 forced the compacted copy's contents but not its new name.
+        final Path parent = target.getParent();
+
+        if (parent != null) {
+            try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                directory.force(true);
+            } catch (final IOException | RuntimeException ignored) {
+                // Best effort: Windows cannot open a directory channel; the contents were already forced.
+            }
+        }
     }
 
     public static <T> Stream<T> traverseFilesSafe(final @NotNull Supplier<String> onError, final @NotNull Path searchPath, final @NotNull PathMapper<T> pathMapper, final @NotNull Rule... rules) {
@@ -88,16 +103,37 @@ public class FileHelper {
             return Stream.empty();
         }
 
-        return Files.walk(searchPath, 1)
-                // Only regular files are data candidates; directories are containers and the Cesium
-                // databases themselves are not part of the Anvil layout that is being enumerated.
-                // Files.isRegularFile silently returns false on access/attribute errors, which dropped an
-                // existing-but-unreadable record from the conversion source without recording a skipped key;
-                // isRegularFileStrict distinguishes genuine absence from inspection failures.
-                .filter(FileHelper::isRegularFileStrict)
-                .filter(path -> !path.getFileName().toString().endsWith(".db"))
-                .filter(path -> __matchesAllOf(path, rules))
-                .map(pathMapper::mapTo);
+        // R74: Files.list enumerates the direct children (same depth as walk(searchPath, 1)) and, unlike a
+        // non-following walk, it also lists the contents of a directory that is a symbolic link: Files.walk
+        // without FOLLOW_LINKS read the root link with NOFOLLOW, saw a non-directory and returned only the link
+        // entry, so a symlinked region/poi/entities/data/stats/advancements folder produced an empty key list
+        // without any error. The children are collected eagerly here so an UncheckedIOException raised by the
+        // per-entry attribute check (isRegularFileStrict) is thrown inside traverseFilesSafe's try block and
+        // receives the caller's onError message instead of escaping a lazy stream as a raw UncheckedIOException.
+        try (final Stream<Path> entries = Files.list(searchPath)) {
+            try {
+                return entries
+                        // Only regular files are data candidates; directories are containers and the Cesium
+                        // databases themselves are not part of the Anvil layout that is being enumerated.
+                        // Files.isRegularFile silently returns false on access/attribute errors, which dropped an
+                        // existing-but-unreadable record from the conversion source without recording a skipped key;
+                        // isRegularFileStrict distinguishes genuine absence from inspection failures.
+                        .filter(FileHelper::isRegularFileStrict)
+                        .filter(path -> !path.getFileName().toString().endsWith(".db"))
+                        .filter(path -> __matchesAllOf(path, rules))
+                        .map(pathMapper::mapTo)
+                        .collect(java.util.stream.Collectors.toList())
+                        .stream();
+            } catch (final UncheckedIOException unreadable) {
+                final IOException cause = unreadable.getCause();
+
+                if (cause != null) {
+                    throw cause;
+                }
+
+                throw unreadable;
+            }
+        }
     }
 
     /**

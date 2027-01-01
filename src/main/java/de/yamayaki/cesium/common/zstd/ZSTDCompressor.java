@@ -11,8 +11,7 @@ import org.jetbrains.annotations.NotNull;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Deque;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class ZSTDCompressor implements ICompressor {
@@ -36,6 +35,13 @@ public class ZSTDCompressor implements ICompressor {
      */
     private static final long MAX_CONTENT_SIZE = 256L * 1024 * 1024;
 
+    /**
+     * Declared-size frames that contain compressed blocks are streamed above this size (R74): their output size
+     * can only be lower-bound checked, so a tiny forged frame declaring a huge content size passed validation and
+     * forced a matching heap allocation before zstd rejected the block. Real chunk/player values are far smaller.
+     */
+    private static final long STREAMING_ABOVE_BYTES = 8L * 1024 * 1024;
+
     private static final int compressionLevel = CesiumMod.config().compressionLevel();
     private static final boolean usesDictionary = CesiumMod.config().useDictionary();
 
@@ -51,7 +57,7 @@ public class ZSTDCompressor implements ICompressor {
      * not fit is closed right away.
      */
     private static final int MAX_IDLE_CONTEXTS = Math.max(4, 2 * Runtime.getRuntime().availableProcessors());
-    private final Deque<ZSTDContext> idleContexts = new ConcurrentLinkedDeque<>();
+    private final ArrayBlockingQueue<ZSTDContext> idleContexts = new ArrayBlockingQueue<>(MAX_IDLE_CONTEXTS);
     private static final AtomicLong CREATED_CONTEXTS = new AtomicLong();
 
     /** How many native contexts this class has built so far (diagnostics for the pool above). */
@@ -72,10 +78,12 @@ public class ZSTDCompressor implements ICompressor {
     }
 
     private void releaseContext(final ZSTDContext context) {
-        if (this.idleContexts.size() >= MAX_IDLE_CONTEXTS) {
+        // R74: an ArrayBlockingQueue bounds the pool atomically. The old check-then-push on a
+        // ConcurrentLinkedDeque (size() is a weakly consistent O(n) traversal) let a burst of releasing threads
+        // all observe a size below the limit and push, retaining far more native contexts than
+        // MAX_IDLE_CONTEXTS - the C2ME path releases from many virtual threads at once.
+        if (!this.idleContexts.offer(context)) {
             context.close();
-        } else {
-            this.idleContexts.push(context);
         }
     }
 
@@ -144,6 +152,12 @@ public class ZSTDCompressor implements ICompressor {
 
         if (frameSize == CONTENT_SIZE_UNKNOWN) {
             return this.decompressWithoutFrameSize(input, dictId);
+        }
+
+        if (frame.hasCompressedBlock() && frameSize > STREAMING_ABOVE_BYTES) {
+            // R74: see STREAMING_ABOVE_BYTES - stream large compressed-block frames instead of pre-allocating
+            // the declared size before zstd has produced a single byte.
+            return this.decompressWithDeclaredSize(input, dictId, frameSize);
         }
 
         final byte[] dst = new byte[(int) frameSize];
@@ -464,6 +478,60 @@ public class ZSTDCompressor implements ICompressor {
             return written == output.length ? output : Arrays.copyOf(output, written);
         } catch (final IOException e) {
             throw new RuntimeException("Failed to decompress a zstd frame without content size", e);
+        }
+    }
+
+    /**
+     * Streaming decode of a frame that declares {@code expectedSize} bytes and contains compressed blocks
+     * (R74). Mirrors {@link #decompressWithoutFrameSize} but grows the buffer only up to the declared size and
+     * verifies the exact length afterwards; it never pre-allocates {@code expectedSize} up front, so a forged
+     * frame fails after a small allocation instead of allocating up to 256 MiB.
+     */
+    private byte @NotNull [] decompressWithDeclaredSize(final byte @NotNull [] input, final long dictId, final long expectedSize) {
+        try (
+                final ByteArrayInputStream source = new ByteArrayInputStream(input);
+                final ZstdInputStreamNoFinalizer stream = new ZstdInputStreamNoFinalizer(source)
+        ) {
+            if (dictId != 0) {
+                stream.setDict(this.dictionary.decompressDictionary(dictId));
+            }
+
+            final int cap = (int) expectedSize;
+            byte[] output = new byte[(int) Math.min(64L * 1024, Math.max(1L, expectedSize))];
+            int written = 0;
+
+            while (true) {
+                if (written == output.length) {
+                    if (output.length >= cap) {
+                        final int extra = stream.read();
+
+                        if (extra >= 0) {
+                            throw new IllegalStateException("zstd frame declares " + expectedSize
+                                    + " bytes but the stream produced more");
+                        }
+
+                        break;
+                    }
+
+                    output = Arrays.copyOf(output, (int) Math.min((long) output.length * 2, cap));
+                }
+
+                final int read = stream.read(output, written, output.length - written);
+
+                if (read < 0) {
+                    break;
+                }
+
+                written += read;
+            }
+
+            if (written != cap) {
+                throw new IllegalStateException("zstd frame declares " + expectedSize + " bytes but streaming decode produced " + written);
+            }
+
+            return written == output.length ? output : Arrays.copyOf(output, written);
+        } catch (final IOException e) {
+            throw new RuntimeException("Failed to stream-decompress a zstd frame with a declared content size", e);
         }
     }
 }

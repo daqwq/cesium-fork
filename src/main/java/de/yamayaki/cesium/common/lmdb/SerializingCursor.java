@@ -65,7 +65,17 @@ public class SerializingCursor<K> implements Iterator<K>, AutoCloseable {
             throw new NoSuchElementException("No more keys in this cursor");
         }
 
-        final K key = this.serializer.deserialize(this.cursor.key());
+        final byte[] rawKey = this.cursor.key();
+        final K key;
+
+        try {
+            key = this.serializer.deserialize(rawKey);
+        } catch (final RuntimeException malformedKey) {
+            // R74: a corrupt key (for example a shortened record from a damaged LMDB page) used to surface as
+            // a raw ArrayIndexOutOfBoundsException; report it as corrupt data with the raw key length.
+            throw new CorruptDataException("A stored key could not be decoded (" + rawKey.length
+                    + " byte(s): " + malformedKey.getMessage() + ")", malformedKey);
+        }
 
         this.hasNext = this.cursor.next();
 

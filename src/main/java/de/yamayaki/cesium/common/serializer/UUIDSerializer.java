@@ -21,6 +21,10 @@ public class UUIDSerializer implements KeySerializer<UUID> {
 
     @Override
     public @NotNull UUID deserialize(final byte @NotNull [] input) {
+        if (input.length != 16) {
+            throw new IllegalArgumentException("A UUID key must be exactly 16 bytes, got " + input.length);
+        }
+
         final long least = readLong(input, 0);
         final long most = readLong(input, 1);
 

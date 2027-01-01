@@ -20,6 +20,12 @@ public class ChunkPosSerializer implements KeySerializer<ChunkPos> {
 
     @Override
     public @NotNull ChunkPos deserialize(final byte @NotNull [] input) {
+        if (input.length != 8) {
+            // R74: a shortened/corrupt LMDB key (keys have no checksum) used to end in a raw
+            // ArrayIndexOutOfBoundsException from readInt.
+            throw new IllegalArgumentException("A ChunkPos key must be exactly 8 bytes, got " + input.length);
+        }
+
         final int x = readInt(input, 0);
         final int z = readInt(input, 1);
 

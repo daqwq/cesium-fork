@@ -273,11 +273,14 @@ public class LMDBInstance {
                             continue;
                         }
 
-                        LOGGER.info("Commit of transaction failed; trying again ({}/{}): {}", attempts, MAX_COMMIT_ATTEMPTS, l.getMessage());
-                    }
+                        if (attempts == MAX_COMMIT_ATTEMPTS) {
+                            // R74: keep the LMDB failure as the cause; callers only saw a causeless "Could not
+                            // commit transactions!" and lost the OS/LMDB reason. The final attempt also no longer
+                            // logs a misleading "trying again (3/3)".
+                            throw new RuntimeException("Could not commit transactions!", l);
+                        }
 
-                    if (attempts == MAX_COMMIT_ATTEMPTS) {
-                        throw new RuntimeException("Could not commit transactions!");
+                        LOGGER.info("Commit of transaction failed; trying again ({}/{}): {}", attempts, MAX_COMMIT_ATTEMPTS, l.getMessage());
                     }
                 }
             } catch (final Throwable commitFailure) {

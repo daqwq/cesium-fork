@@ -111,9 +111,12 @@ public class DatabaseConvert extends AbstractTask {
             return;
         }
 
-        if (this.task == Task.TO_CESIUM) {
+        if (this.task == Task.TO_CESIUM && !finishedBefore) {
             // Created before opening the target database, so a kill before the first commit can not look like a
             // finished conversion on the next boot. markConversionFinished runs only after this phase closed.
+            // R73: a retry of an already finished conversion writes no marker: the database is complete and must
+            // stay openable even when the retry is cancelled or fails, and a leftover marker would make the next
+            // run take the full FILL_MISSING path (re-importing records deleted in game from the stale snapshot).
             CesiumMod.markConversionStarted(dbFile);
         }
 
@@ -135,13 +138,18 @@ public class DatabaseConvert extends AbstractTask {
             phaseFailure = new RuntimeException("Could not copy all player data.", t);
         } finally {
             Throwable cleanupFailure = null;
+            // R73: a failure after the copy body returned (for example the final flush on close) sets
+            // phaseFailure in the catch before this block runs; the manifest must then be merged (completed =
+            // false) instead of being replaced as if the run had finished - it still protects the records that
+            // were not committed.
+            final boolean completedCleanly = completed && phaseFailure == null;
 
             // Only a phase that opened its target could have copied or skipped records. Skipping the manifest for
             // an early failure (M1 guard, target open error) keeps a damaged manifest or unwritable directory from
             // replacing the real failure and lets removeOrphanMarkerIfUnwritten clean the marker we just created.
             if (targetOpened) {
                 try {
-                    this.persistSkippedManifest(dbFile, completed);
+                    this.persistSkippedManifest(dbFile, completedCleanly);
                 } catch (final Throwable t) {
                     cleanupFailure = t;
                 }
@@ -149,7 +157,7 @@ public class DatabaseConvert extends AbstractTask {
 
             try {
                 removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
-                        completed, dbFile);
+                        completedCleanly, dbFile);
             } catch (final Throwable t) {
                 if (cleanupFailure == null) {
                     cleanupFailure = t;
@@ -178,7 +186,7 @@ public class DatabaseConvert extends AbstractTask {
             throw phaseFailure;
         }
 
-        if (this.task == Task.TO_CESIUM) {
+        if (this.task == Task.TO_CESIUM && !finishedBefore) {
             this.finishConversion(dbFile);
         }
     }
@@ -253,7 +261,8 @@ public class DatabaseConvert extends AbstractTask {
             return;
         }
 
-        if (this.task == Task.TO_CESIUM) {
+        if (this.task == Task.TO_CESIUM && !finishedBefore) {
+            // R73: see the player phase - retrying an already finished conversion writes no marker.
             CesiumMod.markConversionStarted(dbFile);
         }
 
@@ -275,10 +284,15 @@ public class DatabaseConvert extends AbstractTask {
             phaseFailure = new RuntimeException("Could not copy all level data.", t);
         } finally {
             Throwable cleanupFailure = null;
+            // R73: a failure after the copy body returned (for example the final flush on close) sets
+            // phaseFailure in the catch before this block runs; the manifest must then be merged (completed =
+            // false) instead of being replaced as if the run had finished - it still protects the records that
+            // were not committed.
+            final boolean completedCleanly = completed && phaseFailure == null;
 
             if (targetOpened) {
                 try {
-                    this.persistSkippedManifest(dbFile, completed);
+                    this.persistSkippedManifest(dbFile, completedCleanly);
                 } catch (final Throwable t) {
                     cleanupFailure = t;
                 }
@@ -286,7 +300,7 @@ public class DatabaseConvert extends AbstractTask {
 
             try {
                 removeOrphanMarkerIfUnwritten(markerFile, markerExistedBefore, targetOpened, databaseExistedBefore,
-                        completed, dbFile);
+                        completedCleanly, dbFile);
             } catch (final Throwable t) {
                 if (cleanupFailure == null) {
                     cleanupFailure = t;
@@ -315,9 +329,10 @@ public class DatabaseConvert extends AbstractTask {
             throw phaseFailure;
         }
 
-        if (this.task == Task.TO_CESIUM) {
+        if (this.task == Task.TO_CESIUM && !finishedBefore) {
             // finishConversion leaves the marker in place after a cancel: the database holds only part of the
-            // records and must be resumed, not treated as converted.
+            // records and must be resumed, not treated as converted. R73: a retry of a finished conversion has
+            // no marker to remove.
             this.finishConversion(dbFile);
         }
     }

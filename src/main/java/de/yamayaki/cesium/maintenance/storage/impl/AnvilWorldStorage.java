@@ -415,10 +415,20 @@ public class AnvilWorldStorage {
      */
     private static final class AnvilData implements IWorldStorage.IAbstractData<ChunkPos, byte @Nullable []> {
         /** Cache entry for a region file that does not exist: reads answer null, deletes are skipped. */
-        private static final RegionState ABSENT = new RegionState(null, -1L);
+        private static final RegionState ABSENT = new RegionState(null, -1L, null);
 
-        /** The path and the size seen when the region file was probed. */
-        private record RegionState(Path file, long size) {
+        /**
+         * The path, size and raw offset-table allocation bits seen when the region file was probed (R73).
+         * {@code rawAllocatedSlots} comes from the raw 4096-byte header before vanilla's {@code RegionFile}
+         * constructor zeroes the entries it rejects (sector overlapping the header, zero length, sector beyond
+         * the end of the file); {@code null} for {@link #ABSENT}.
+         */
+        private record RegionState(Path file, long size, java.util.BitSet rawAllocatedSlots) {
+            boolean rawAllocated(final ChunkPos key) {
+                final int slot = (key.x() & 31) | ((key.z() & 31) << 5);
+
+                return this.rawAllocatedSlots != null && this.rawAllocatedSlots.get(slot);
+            }
         }
 
         private final Path path;
@@ -496,10 +506,45 @@ public class AnvilWorldStorage {
                     throw new IOException("Region path " + regionFile + " exists but is not a regular file");
                 }
 
-                return new RegionState(regionFile, Files.size(regionFile));
+                final long size = Files.size(regionFile);
+
+                return new RegionState(regionFile, size, readRawAllocatedSlots(regionFile, size));
             } catch (final IOException unreadable) {
                 throw new RuntimeException(unreadable);
             }
+        }
+
+        /**
+         * Reads the raw 4096-byte offset table of a region file (R73): every non-zero entry names a chunk the
+         * file claims to allocate, including the invalid entries vanilla's RegionFile constructor drops from its
+         * in-memory table.
+         */
+        private static java.util.BitSet readRawAllocatedSlots(final Path regionFile, final long size) throws IOException {
+            final java.util.BitSet slots = new java.util.BitSet(1024);
+
+            if (size < 4096L) {
+                return slots;
+            }
+
+            final byte[] header = new byte[4096];
+
+            try (final FileChannel channel = FileChannel.open(regionFile, StandardOpenOption.READ)) {
+                final ByteBuffer buffer = ByteBuffer.wrap(header);
+
+                while (buffer.hasRemaining() && channel.read(buffer) > 0) {
+                    // A truncated header leaves the missing tail zeroed.
+                }
+            }
+
+            final ByteBuffer offsets = ByteBuffer.wrap(header);
+
+            for (int index = 0; index < 1024; index++) {
+                if (offsets.getInt(index * 4) != 0) {
+                    slots.set(index);
+                }
+            }
+
+            return slots;
         }
 
         @Override
@@ -529,7 +574,23 @@ public class AnvilWorldStorage {
                             + size + " bytes); refusing to open it because reading would pad and modify the source file");
                 }
 
-                return ((RawAccess) (Object) this.regionStorage).cesium$getBytes(key);
+                final byte @Nullable [] value = ((RawAccess) (Object) this.regionStorage).cesium$getBytes(key);
+
+                // R73: vanilla's RegionFile constructor drops header entries it rejects as invalid (sector
+                // overlapping the header, zero length, sector beyond the end of the file) from its in-memory
+                // table, so hasChunk/getChunkDataInputStream answer "absent" for them - exactly like for a really
+                // unallocated slot. The raw header still names a chunk: report it as unreadable so the conversion
+                // counts it as skipped, records it in the .skipped manifest and a later MIRROR export does not
+                // erase the entry.
+                if (value == null && region.rawAllocated(key)) {
+                    final int slot = (key.x() & 31) | ((key.z() & 31) << 5);
+
+                    throw new IOException("Chunk " + key + " is listed as allocated in the raw header of "
+                            + region.file() + " (slot " + slot + ") but its offset entry is invalid (sector "
+                            + "overlapping the header, zero length or beyond the end of the file)");
+                }
+
+                return value;
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }

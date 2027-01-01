@@ -69,11 +69,15 @@ public class MixinMain {
             final String[] strings, final CallbackInfo ci, final @Local OptionSet optionSet,
             final @Local LevelStorageSource.LevelStorageAccess levelAccess, final @Local RegistryAccess.Frozen registryAccess
     ) {
-        // --recreateRegionFiles cannot run on a Cesium world. Refuse BEFORE any planned Cesium conversion:
-        // otherwise default auto_convert (or --cesiumConvertTo cesium) converted the Anvil world first and only
-        // then the upgrader refused with "Nothing was changed" although the world had already been rewritten.
+        // --recreateRegionFiles cannot run on a Cesium world. Refuse BEFORE any planned conversion: otherwise
+        // default auto_convert (or --cesiumConvertTo cesium) converted the Anvil world first and only then the
+        // upgrader refused with "Nothing was changed" although the world had already been rewritten. R73: also
+        // refuse when the world already is a Cesium world - an explicit --cesiumConvertTo anvil runs a TO_ANVIL
+        // export that keeps the Cesium database, so the post-check still saw a Cesium world and refused only
+        // after the Anvil files had been modified.
         if (cesium$recreateRegionFilesRequested(optionSet)
-                && cesium$willConvertToCesium(optionSet, levelAccess, registryAccess)) {
+                && (cesium$willConvertToCesium(optionSet, levelAccess, registryAccess)
+                        || CesiumMod.isCesiumWorld(levelAccess))) {
             cesium$refuseRecreateRegionFilesOnCesium();
         }
 

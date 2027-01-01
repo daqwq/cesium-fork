@@ -56,13 +56,36 @@ public class ZSTDDictionary implements AutoCloseable {
             final long dictionaryId = Zstd.getDictIdFromDict(dictionary);
 
             final ZstdDictCompress dictCompress = new ZstdDictCompress(dictionary, compressionLevel);
-            final ZstdDictDecompress dictDecompress = new ZstdDictDecompress(dictionary);
+            final ZstdDictDecompress dictDecompress;
 
-            this.state.add(dictionaryId, dictCompress, dictDecompress);
+            try {
+                dictDecompress = new ZstdDictDecompress(dictionary);
+            } catch (final Throwable secondFailure) {
+                // R73: the compression dictionary was already allocated and is not registered anywhere yet; a
+                // failing second native allocation must not leak it.
+                closeQuietly(dictCompress, secondFailure);
+                throw secondFailure;
+            }
+
+            try {
+                this.state.add(dictionaryId, dictCompress, dictDecompress);
+            } catch (final Throwable registrationFailure) {
+                closeQuietly(dictDecompress, registrationFailure);
+                closeQuietly(dictCompress, registrationFailure);
+                throw registrationFailure;
+            }
 
             return dictionaryId;
         } catch (final Throwable t) {
             throw new RuntimeException("Could not load dictionaries", t);
+        }
+    }
+
+    private static void closeQuietly(final AutoCloseable resource, final Throwable primary) {
+        try {
+            resource.close();
+        } catch (final Throwable closeFailure) {
+            primary.addSuppressed(closeFailure);
         }
     }
 

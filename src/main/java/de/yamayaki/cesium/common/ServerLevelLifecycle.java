@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * Tracks LMDB databases opened while {@code MinecraftServer.createLevels} constructs its ServerLevel instances.
@@ -14,11 +15,21 @@ import java.util.List;
  * never calls {@code ServerLevel.close()} and never inserts the half-constructed level into {@code levels}, so
  * the environment stayed mapped in {@code OPEN_DATABASES} and maintenance tasks were refused for that world
  * until process exit. The wrapper around {@code createLevels} begins tracking, drops it on normal return (the
- * levels keep ownership of their databases), and closes every database opened during an exceptional return.
+ * levels keep ownership of their databases), and closes the databases opened during an exceptional return.
+ * <p>
+ * R73: vanilla inserts the overworld into {@code levels} before {@code setInitialSpawn} and before the other
+ * dimensions are constructed. A failure after that point used to close the database of an already installed,
+ * still running level as well - its later save/close then wrote into a closed environment and aborted the
+ * shutdown. {@link #closeOnFailure(Predicate)} therefore takes the installed levels as a predicate and leaves
+ * their databases open (the level / {@code stopServer} owns them); only databases of levels that never reached
+ * {@code levels} are closed here.
  */
 public final class ServerLevelLifecycle {
     private static final Logger LOGGER = LoggerFactory.getLogger(ServerLevelLifecycle.class);
-    private static final ThreadLocal<List<LMDBInstance>> ACTIVE = new ThreadLocal<>();
+    private static final ThreadLocal<List<Registered>> ACTIVE = new ThreadLocal<>();
+
+    private record Registered(Object owner, LMDBInstance database) {
+    }
 
     private ServerLevelLifecycle() {
     }
@@ -27,20 +38,26 @@ public final class ServerLevelLifecycle {
         ACTIVE.set(new ArrayList<>());
     }
 
-    public static void register(final LMDBInstance database) {
-        final List<LMDBInstance> active = ACTIVE.get();
+    /** Records a database opened for {@code owner} (the ServerLevel under construction, or a test stand-in). */
+    public static void register(final Object owner, final LMDBInstance database) {
+        final List<Registered> active = ACTIVE.get();
 
         if (active == null || database == null) {
             return;
         }
 
-        for (final LMDBInstance existing : active) {
-            if (existing == database) {
+        for (final Registered existing : active) {
+            if (existing.database() == database) {
                 return;
             }
         }
 
-        active.add(database);
+        active.add(new Registered(owner, database));
+    }
+
+    /** Backward-compatible form of {@link #register(Object, LMDBInstance)} for callers without an owner. */
+    public static void register(final LMDBInstance database) {
+        register(null, database);
     }
 
     /** Normal completion: levels own their databases now, just drop the tracking list. */
@@ -50,10 +67,12 @@ public final class ServerLevelLifecycle {
 
     /**
      * Exceptional completion: closes every database opened during this {@code createLevels} call in reverse
-     * order. Never throws; returns the first cleanup failure so the caller can attach it to the primary failure.
+     * order, except the databases of levels the predicate reports as already installed in the server's level
+     * list (R73: those levels are live and {@code stopServer} saves and closes them). Never throws; returns the
+     * first cleanup failure so the caller can attach it to the primary failure.
      */
-    public static Throwable closeOnFailure() {
-        final List<LMDBInstance> active = ACTIVE.get();
+    public static Throwable closeOnFailure(final Predicate<Object> installed) {
+        final List<Registered> active = ACTIVE.get();
         ACTIVE.remove();
 
         if (active == null || active.isEmpty()) {
@@ -63,7 +82,15 @@ public final class ServerLevelLifecycle {
         Throwable failure = null;
 
         for (int index = active.size() - 1; index >= 0; index--) {
-            final LMDBInstance database = active.get(index);
+            final Registered registered = active.get(index);
+
+            if (installed != null && installed.test(registered.owner())) {
+                LOGGER.warn("Keeping {} open after a failed ServerLevel construction: its level is already installed "
+                        + "in the server's level list and is closed by the server shutdown", registered.database().databasePath());
+                continue;
+            }
+
+            final LMDBInstance database = registered.database();
 
             try {
                 database.close();
@@ -90,5 +117,10 @@ public final class ServerLevelLifecycle {
         }
 
         return failure;
+    }
+
+    /** Closes every tracked database (no owner counts as installed). */
+    public static Throwable closeOnFailure() {
+        return closeOnFailure(owner -> false);
     }
 }

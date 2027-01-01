@@ -105,4 +105,6 @@
 
 ## 5. GitHub 与 F 盘备份
 
-<!-- R75_SECTION_5_PENDING -->
+- **GitHub 发布**：`tools/publish_github.py` 发布 0.3.29 七版（`e2e/r75/logs/publish-github.log` `PUBLISH_GITHUB_OK`），每版 4 附件（jar、sources.jar、release.zip、SHA256SUMS.txt），新增 7 个 Release / 28 个附件；历史 `0.3.17`–`0.3.28` 的 84 个 Release / 336 个附件全部保留，合计 **91 个 Release / 364 个附件**。`e2e/r75/verify_github.py` 复核 91/364、0.3.29 七版全部附件 digest 与桌面一致、7 个源码分支 HEAD 与 7 个标签均与本地发布仓一致；`main` 分支 `docs/R75-AUDIT-FIX.md`（及 R67–R74）、`USAGE.md`、`CHANGELOG.md` 可访问（HTTP 200），`MOD-DESCRIPTION.md`、`PUBLISHING.md` 未上传（HTTP 404）；`VERIFY_GITHUB_OK`（`e2e/r75/logs/verify-github-1.log`；本节补全推送后再次复核见 `verify-github-2.log`）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：7 个 MC 目录顶层为 `0.3.29+<mc>`（8 文件），原 `0.3.28` 归档为 `<mc>/0.3.28/`；每 MC 顶层 + `0.3.17/`–`0.3.28/` 十二个归档 = 13 套，合计 **91 套目录**；每套恰好 8 文件且不含 `PUBLISHING.md`/`USAGE.md`；根 `USAGE.md` 与桌面一致。`e2e/r75/verify_f_final.py` 逐字节核对根 USAGE + 91×8 共 **729 项 0 不一致**（`0.3.23`–`0.3.28` 归档的 release.zip 先核对 GitHub 资产 SHA-256 digest 一致，再展开校验其余成员）；`e2e/r75/check_f_sha256sum.py` 91/91 目录 `sha256sum -c` 通过 `F_SHA256SUM_ALL_OK`（`e2e/r75/logs/f-sha256sum-all.log`）；`tools/sync_f_backup.py` 复核 `F_BACKUP_SYNC_OK`（`e2e/r75/logs/f-backup-sync.log`）。
+- **本轮同步情况**：本次 7 个 `0.3.28` 归档目录均一次创建成功，未出现 `(1)` 冲突副本。同步仍遵循“删除→等待 15 秒→`xb` 新建→settle→校验”的规则。

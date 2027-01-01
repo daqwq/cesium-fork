@@ -105,8 +105,8 @@ public class DatabaseConvert extends AbstractTask {
         final Map<String, Set<Object>> retriedRecords = finishedBefore ? this.skippedRecordsToRetry(dbFile, "player data") : null;
 
         if (finishedBefore && retriedRecords == null) {
-            this.totalElements.set(0);
             this.currentElement.set(0);
+            this.totalElements.set(0);
 
             return;
         }
@@ -244,8 +244,8 @@ public class DatabaseConvert extends AbstractTask {
         // either side; opening it as a conversion source used to fail the whole export.
         if (this.task == Task.TO_ANVIL && CesiumMod.hasNothingToExport(storagePath, "chunks")) {
             LOGGER.info("Skipping {}: there is no Cesium database and no vanilla data to export", storagePath);
-            this.totalElements.set(0);
             this.currentElement.set(0);
+            this.totalElements.set(0);
 
             return;
         }
@@ -255,8 +255,8 @@ public class DatabaseConvert extends AbstractTask {
         final Map<String, Set<Object>> retriedRecords = finishedBefore ? this.skippedRecordsToRetry(dbFile, "level data") : null;
 
         if (finishedBefore && retriedRecords == null) {
-            this.totalElements.set(0);
             this.currentElement.set(0);
+            this.totalElements.set(0);
 
             return;
         }

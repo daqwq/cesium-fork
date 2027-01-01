@@ -185,7 +185,26 @@ public abstract class MixinMinecraftServer {
                     continue;
                 }
 
-                storage.close();
+                if (storage.closed()) {
+                    // Its ServerLevel.close() already ran (normal stop) or closed the database in its finally.
+                    continue;
+                }
+
+                // R74: stopServer threw before reaching its level-close loop. Closing the database directly here
+                // would seal its staging while this level's IOWorkers (ChunkMap / EntityStorage / PoiManager)
+                // still hold queued writes. ServerLevel.close() drains those workers first and its finally
+                // (MixinServerLevel.cesium$closeDatabase) closes the database. The direct close below stays as a
+                // fallback for when level.close() itself failed.
+                try {
+                    level.close();
+                } catch (final Throwable closeFailure) {
+                    LOGGER.error("Could not close level {} cleanly during the failed server stop; closing its database directly",
+                            level.dimension(), closeFailure);
+                }
+
+                if (!storage.closed()) {
+                    storage.close();
+                }
 
                 if (storage.closeFlushFailed()) {
                     LOGGER.error("Closing the database of level {} during server stop could not commit staged changes",

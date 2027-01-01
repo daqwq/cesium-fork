@@ -31,6 +31,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -1360,8 +1361,24 @@ public class CesiumMod implements ModInitializer {
      * completion; see {@code DatabaseConvert}.
      */
     public static void markConversionFinished(final @NotNull Path dbFile) {
+        final Path marker = conversionMarker(dbFile);
+
         try {
-            Files.deleteIfExists(conversionMarker(dbFile));
+            if (Files.deleteIfExists(marker)) {
+                // R75: make the removal itself durable (best-effort directory fsync, like markConversionStarted
+                // and the other atomic replacements). Without it a power loss right after a completed conversion
+                // can bring the marker back: the world is then refused as IN_PROGRESS and the next resume takes
+                // the full FILL_MISSING path, re-importing records deleted in game from the stale Anvil snapshot.
+                final Path parent = marker.getParent();
+
+                if (parent != null) {
+                    try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                        directory.force(true);
+                    } catch (final IOException | RuntimeException ignored) {
+                        // Best effort: Windows cannot open a directory channel; the marker is already deleted.
+                    }
+                }
+            }
         } catch (final IOException failure) {
             // The database writes did finish, but the conversion as a whole is not complete while its protective
             // marker remains. Reporting success here made the GUI/CLI claim that a still-refused world was ready.
@@ -1510,7 +1527,13 @@ public class CesiumMod implements ModInitializer {
             return false;
         }
 
-        try (final var files = Files.walk(dimensions, MAX_DIMENSION_DEPTH)) {
+        // R75: follow symbolic links. Files.walk without FOLLOW_LINKS reads a symlinked dimensions root or
+        // namespace/dimension directory with NOFOLLOW, yields only the link itself and never descends, so a
+        // converted world whose dimension data lives behind a symlink looked unconverted to this check (an empty
+        // players.db + leftover .dat files was refused as EMPTY_LEFTOVER; a stale .dat_old backup could be
+        // accepted). A symlink loop raises FileSystemLoopException/UncheckedIOException, which the catch below
+        // turns into "assume converted" - the conservative answer for both call sites.
+        try (final var files = Files.walk(dimensions, MAX_DIMENSION_DEPTH, FileVisitOption.FOLLOW_LINKS)) {
             final boolean converted = files
                     .filter(FileHelper::isRegularFileStrict)
                     .anyMatch(file -> {

@@ -24,6 +24,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -287,9 +288,21 @@ public class MixinMain {
 
         try {
             refusal = cesium$firstOpenRefusal(levelAccess, registryAccess);
+        } catch (final UncheckedIOException unreadable) {
+            // R75: the open guard fails closed on unreadable paths/database files (FileHelper.existsStrict), just
+            // like the client pre-check. Treating that as "continue" started the server anyway, and the same
+            // error resurfaced on the server thread as a crash report with exit status 0 instead of a clear
+            // refusal with exit status 1.
+            LOGGER.error("Could not inspect the world data for the Cesium open guard; refusing to start the server", unreadable);
+            throw cesium$exitAfterRefusal("Could not inspect the world data for the Cesium open guard; refusing to start the server: "
+                    + unreadable.getMessage());
+        } catch (final IllegalStateException undecidable) {
+            LOGGER.error("Could not inspect the world database for the Cesium open guard; refusing to start the server", undecidable);
+            throw cesium$exitAfterRefusal("Could not inspect the world database for the Cesium open guard; refusing to start the server: "
+                    + undecidable.getMessage());
         } catch (final Throwable undecidable) {
-            // A pre-check that can not decide must not block the start-up itself: the per-database guards
-            // still apply when the storages open.
+            // Keep the old fallback for unrelated throwables (for example a malformed level stem): a pre-check
+            // that can not decide must not block the start-up itself; the per-database guards still apply.
             LOGGER.warn("Could not pre-check the world for the Cesium open guard; continuing", undecidable);
             return;
         }

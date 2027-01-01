@@ -124,6 +124,7 @@ public class DatabaseConvert extends AbstractTask {
         this.prepareMirrorProtection(dbFile);
         IWorldStorage.setFillRestriction(finishedBefore ? retriedRecords : null);
         boolean completed = false;
+        boolean completedCleanly = false;
         boolean targetOpened = false;
         RuntimeException phaseFailure = null;
 
@@ -142,7 +143,7 @@ public class DatabaseConvert extends AbstractTask {
             // phaseFailure in the catch before this block runs; the manifest must then be merged (completed =
             // false) instead of being replaced as if the run had finished - it still protects the records that
             // were not committed.
-            final boolean completedCleanly = completed && phaseFailure == null;
+            completedCleanly = completed && phaseFailure == null;
 
             // Only a phase that opened its target could have copied or skipped records. Skipping the manifest for
             // an early failure (M1 guard, target open error) keeps a damaged manifest or unwritable directory from
@@ -187,7 +188,7 @@ public class DatabaseConvert extends AbstractTask {
         }
 
         if (this.task == Task.TO_CESIUM && !finishedBefore) {
-            this.finishConversion(dbFile);
+            this.finishConversion(dbFile, completedCleanly);
         }
     }
 
@@ -197,13 +198,20 @@ public class DatabaseConvert extends AbstractTask {
      * A cancel stops {@code copyAllElements} by leaving its dispatch loop, without throwing. Removing the marker
      * there made a half-copied database look like a finished conversion - the exact failure the marker exists to
      * prevent. The marker therefore stays until a phase completes without a cancel or a failure.
+     * <p>
+     * R75: the decision is based on the {@code completedCleanly} snapshot of the phase (copy body returned and the
+     * target close plus manifest cleanup did not fail). Re-reading {@link #cancelled()} here left the marker behind
+     * when a Cancel arrived while the target database was being closed (its final commit) or while the manifest
+     * was persisted: the database was complete and committed, yet every later open refused it as IN_PROGRESS and
+     * resuming it took the full FILL_MISSING path instead of the manifest-only retry, re-importing records deleted
+     * in game from the stale Anvil snapshot.
      */
-    private void finishConversion(final Path dbFile) {
+    private void finishConversion(final Path dbFile, final boolean completedCleanly) {
         if (this.task != Task.TO_CESIUM) {
             return;
         }
 
-        if (this.cancelled() || this.failed() || !this.running.get()) {
+        if (!completedCleanly || this.failed() || !this.running.get()) {
             return;
         }
 
@@ -270,6 +278,7 @@ public class DatabaseConvert extends AbstractTask {
         this.prepareMirrorProtection(dbFile);
         IWorldStorage.setFillRestriction(finishedBefore ? retriedRecords : null);
         boolean completed = false;
+        boolean completedCleanly = false;
         boolean targetOpened = false;
         RuntimeException phaseFailure = null;
 
@@ -288,7 +297,7 @@ public class DatabaseConvert extends AbstractTask {
             // phaseFailure in the catch before this block runs; the manifest must then be merged (completed =
             // false) instead of being replaced as if the run had finished - it still protects the records that
             // were not committed.
-            final boolean completedCleanly = completed && phaseFailure == null;
+            completedCleanly = completed && phaseFailure == null;
 
             if (targetOpened) {
                 try {
@@ -333,7 +342,7 @@ public class DatabaseConvert extends AbstractTask {
             // finishConversion leaves the marker in place after a cancel: the database holds only part of the
             // records and must be resumed, not treated as converted. R73: a retry of a finished conversion has
             // no marker to remove.
-            this.finishConversion(dbFile);
+            this.finishConversion(dbFile, completedCleanly);
         }
     }
 
@@ -715,7 +724,21 @@ public class DatabaseConvert extends AbstractTask {
 
     private static void writeSkippedManifest(final Path manifest, final Map<String, Set<Object>> entries) throws IOException {
         if (entries.isEmpty()) {
-            Files.deleteIfExists(manifest);
+            // R75: removing the manifest changes a directory entry just like creating it; force the parent
+            // directory (best effort) so a power loss cannot resurrect a stale manifest whose old entries would
+            // keep retrying/protecting records that no longer belong to a skipped conversion.
+            if (Files.deleteIfExists(manifest)) {
+                final Path parent = manifest.getParent();
+
+                if (parent != null) {
+                    try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                        directory.force(true);
+                    } catch (final IOException | RuntimeException ignored) {
+                        // Best effort: Windows cannot open a directory channel; the manifest is already deleted.
+                    }
+                }
+            }
+
             return;
         }
 
@@ -887,7 +910,14 @@ public class DatabaseConvert extends AbstractTask {
                 // The progress bar counts completed copies, not dispatches; the counter is also what the
                 // percentage display is built on. A failure is rethrown by `whenComplete`, so the batch join
                 // still sees it.
-                .whenComplete((value, throwable) -> this.currentElement.incrementAndGet());
+                // R75: count only successful copies. whenComplete runs for a failed future too, so the failed
+                // record used to be added to the progress counter (the terminal failure screen then showed one
+                // more processed record than were actually copied; DatabaseCompact never counts a failed unit).
+                .whenComplete((value, throwable) -> {
+                    if (throwable == null) {
+                        this.currentElement.incrementAndGet();
+                    }
+                });
         // NOTE: no `exceptionally` here on purpose. Swallowing the failure made a broken copy invisible: the progress
         // counter still reached 100%, the GUI reported success and the CLI kept going, even though data was missing.
         // Letting it propagate aborts the task and surfaces the error instead.

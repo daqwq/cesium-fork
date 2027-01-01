@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -91,6 +92,12 @@ public class FileHelper {
         try {
             attributes = Files.readAttributes(searchPath, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
+            if (hasDanglingLinkEntry(searchPath)) {
+                // R76: the entry exists (it is a dangling link or lies behind one), so this is an unreadable
+                // source, not an absent one. Returning an empty stream silently dropped every record behind it.
+                throw new IOException("Search path is a dangling symbolic link or lies behind one: " + searchPath);
+            }
+
             return Stream.empty();
         }
 
@@ -145,6 +152,14 @@ public class FileHelper {
         try {
             return Files.readAttributes(path, BasicFileAttributes.class).isRegularFile();
         } catch (final NoSuchFileException absent) {
+            if (hasDanglingLinkEntry(path)) {
+                // R76: a dangling symbolic link is an unreadable entry, not an absent one; returning false made
+                // the conversion silently skip it (and a later MIRROR export delete the record the link held).
+                throw new UncheckedIOException("Could not inspect file attributes of " + path,
+                        new java.nio.file.FileSystemException(path.toString(), null,
+                                "path is a dangling symbolic link or lies behind one"));
+            }
+
             return false;
         } catch (final IOException unreadable) {
             throw new UncheckedIOException("Could not inspect file attributes of " + path, unreadable);
@@ -161,10 +176,49 @@ public class FileHelper {
             Files.readAttributes(path, BasicFileAttributes.class);
             return true;
         } catch (final NoSuchFileException absent) {
-            return false;
+            return hasDanglingLinkEntry(path);
         } catch (final IOException unreadable) {
             throw new UncheckedIOException("Could not inspect path " + path, unreadable);
         }
+    }
+
+    /**
+     * R76: whether {@code path} has a directory entry even though a normal (link-following) attribute lookup
+     * failed with {@code NoSuchFileException}. That combination means a dangling symbolic link - at the path
+     * itself or at one of its ancestors. It lets every strict guard distinguish "genuinely absent" from
+     * "entry exists but its link target (for example an unmounted disk) is missing" and fail closed instead of
+     * silently treating the data behind the link as gone. Throws {@code UncheckedIOException} when even the
+     * NOFOLLOW lookup fails with another error.
+     */
+    public static boolean hasDanglingLinkEntry(final @NotNull Path path) {
+        Path current = path;
+
+        while (current != null) {
+            try {
+                Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (final NoSuchFileException absent) {
+                current = current.getParent();
+                continue;
+            } catch (final IOException unreadable) {
+                throw new UncheckedIOException("Could not inspect path " + current + " without following links", unreadable);
+            }
+
+            if (current == path) {
+                return true;
+            }
+
+            try {
+                Files.readAttributes(current, BasicFileAttributes.class);
+            } catch (final NoSuchFileException danglingAncestor) {
+                return true;
+            } catch (final IOException unreadable) {
+                throw new UncheckedIOException("Could not inspect path " + current, unreadable);
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     private static boolean __matchesAllOf(final @NotNull Path path, final @NotNull Rule... rules) {

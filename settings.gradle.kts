@@ -8,4 +8,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = "cesium-fabric-26.4"
+rootProject.name = "cesium-fabric-26.4.1"

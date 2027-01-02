@@ -378,8 +378,13 @@ public class CesiumMod implements ModInitializer {
             // (hiding Anvil data restored later), and a stale .skipped manifest would likewise exempt it from the
             // empty-leftover guard. Only metadata is cleared here; a .converting marker of an in-progress
             // conversion is left untouched.
+            // R80: a conversion target keeps its existing .skipped manifest: it lists unreadable Anvil records
+            // a failed or cancelled re-import must still protect, and persistSkippedManifest(completed=false)
+            // merges it. Deleting it here before opening the new target lost those protections when the run did
+            // not finish; a completed run replaces the manifest anyway. Only the stale .converted marker of a
+            // deleted predecessor is cleared for targets.
             if (mode != OpenMode.CONVERSION_SOURCE && databaseFileMissingOrEmpty(dbFile)) {
-                clearStaleConversionMetadata(dbFile);
+                clearStaleConversionMetadata(dbFile, mode == OpenMode.CONVERSION_TARGET);
             }
 
             // A conversion SOURCE is opened strictly read-only (MDB_RDONLY, no MDB_CREATE, no mapSize change) so
@@ -424,6 +429,10 @@ public class CesiumMod implements ModInitializer {
                     + "vanilla Anvil data still exists. This is the remains of an interrupted conversion. Run "
                     + "'Anvil -> Cesium' again to resume it (existing records are preserved), or delete the empty "
                     + "database first.";
+            case INVALID_DATABASE -> "The Cesium database path " + dbFile + " is a dangling symbolic link, a "
+                    + "directory or another non-regular entry, not a usable database file. Opening it would fail "
+                    + "or create a new database behind the link. Restore the link target, or move/delete the entry "
+                    + "after backing up the world first.";
             case MISMATCH -> formatMismatchMessage(dbFile, refusal.otherFile());
             case ANVIL_UNCONVERTED -> "The world at " + dbBasePath + " is still in vanilla Anvil format (its Cesium "
                     + "database does not exist yet). Opening it now would start from an empty database and hide the "
@@ -436,6 +445,7 @@ public class CesiumMod implements ModInitializer {
     private enum RefusalKind {
         IN_PROGRESS,
         EMPTY_LEFTOVER,
+        INVALID_DATABASE,
         MISMATCH,
         ANVIL_UNCONVERTED
     }
@@ -453,6 +463,14 @@ public class CesiumMod implements ModInitializer {
      */
     private static @Nullable Refusal openRefusal(final Path dbBasePath, final String dbName) {
         final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
+
+        // R80: a dangling database link, a directory or another non-regular entry at the database path is
+        // unusable. openDBLocked/openDBExclusive refuse it as a backstop, but this shared decision is what the
+        // client screen, the dedicated-server pre-check and auto-convert consult; leaving it out let them allow
+        // opening a world whose server open then threw and crashed instead of showing the recoverable refusal.
+        if (databasePathIsDangling(dbFile) || databasePathIsNonRegular(dbFile)) {
+            return new Refusal(RefusalKind.INVALID_DATABASE, dbFile, null);
+        }
 
         if (FileHelper.existsStrict(conversionMarker(dbFile))) {
             if (hasCompletedConversionMarker(dbFile)) {
@@ -665,9 +683,19 @@ public class CesiumMod implements ModInitializer {
                     // conversion only processes REGISTERED dimensions, so the regular "convert it first" advice
                     // would send the user in a circle: the conversion skips the folder and the world stays
                     // refused. Those directories get a message that also explains the removal way out.
-                    return isVanillaDimension(levelAccess, dimensionPath)
-                            ? dimensionRefusal
-                            : customDimensionRefusal(levelAccess, dimensionPath);
+                    if (isVanillaDimension(levelAccess, dimensionPath)) {
+                        return dimensionRefusal;
+                    }
+
+                    // R80: a dangling/non-regular chunks.db needs its concrete path/link guidance, not the
+                    // generic "not converted / datapack removed" text that suggests deleting the whole directory.
+                    final Refusal dimensionRefusalRecord = openRefusal(dimensionPath, "chunks");
+
+                    if (dimensionRefusalRecord != null && dimensionRefusalRecord.kind() == RefusalKind.INVALID_DATABASE) {
+                        return dimensionRefusal;
+                    }
+
+                    return customDimensionRefusal(levelAccess, dimensionPath);
                 }
             }
 
@@ -989,6 +1017,9 @@ public class CesiumMod implements ModInitializer {
             case EMPTY_LEFTOVER -> CesiumText.of("cesium.refusal.empty_leftover",
                     "%s 存在但没有任何已提交的记录，而原版 Anvil 数据仍在。这通常是上一次转换被中断留下的空库。请重新执行“Anvil → Cesium”继续转换（已有记录会保留），或先删除这个空数据库。",
                     dbFile.getFileName().toString());
+            case INVALID_DATABASE -> CesiumText.of("cesium.refusal.invalid_database",
+                    "%s 不是可用的 Cesium 数据库文件（可能是悬空符号链接、目录或其他非普通文件）。现在打开会失败，或沿链接在目标位置新建空数据库。请恢复符号链接的目标，或在备份世界后移动/删除该条目再重试。",
+                    dbFile.getFileName().toString());
             case MISMATCH -> CesiumText.of("cesium.refusal.mismatch",
                     "发现 %s，但当前配置选择的是 %s。拒绝创建空世界：请在 cesium.json 中恢复 disable_compression 设置，或通过 Cesium 维护界面重新导入该世界（转换会按配置写入对应格式）。",
                     refusal.otherFile().getFileName().toString(), dbFile.getFileName().toString());
@@ -1036,7 +1067,8 @@ public class CesiumMod implements ModInitializer {
         // would mean re-importing or destroying one of the two databases.
         final Refusal refusal = openRefusal(dbBasePath, dbName);
 
-        return refusal != null && refusal.kind() != RefusalKind.MISMATCH;
+        return refusal != null && refusal.kind() != RefusalKind.MISMATCH
+                && refusal.kind() != RefusalKind.INVALID_DATABASE;
     }
 
     /**
@@ -1069,6 +1101,12 @@ public class CesiumMod implements ModInitializer {
         }
 
         if (!FileHelper.existsStrict(dbFile)) {
+            return false;
+        }
+
+        // R80: a dangling link, directory or zero-length file is not a finished database even when no vanilla
+        // data remains; reporting it finished made conversion skip an unusable database and report success.
+        if (!databaseFileIsRegularNonEmpty(dbFile)) {
             return false;
         }
 
@@ -1626,6 +1664,17 @@ public class CesiumMod implements ModInitializer {
         }
     }
 
+    /** R80: whether dbFile exists but is not a regular file (directory, special entry or link to one). */
+    private static boolean databasePathIsNonRegular(final @NotNull Path dbFile) {
+        try {
+            return !Files.readAttributes(dbFile, BasicFileAttributes.class).isRegularFile();
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            return false;
+        }
+    }
+
     /** R79: fail closed before opening or starting a conversion through a dangling database link. */
     private static void refuseDanglingDatabasePath(final @NotNull Path dbFile, final @NotNull String action) {
         if (databasePathIsDangling(dbFile)) {
@@ -1655,14 +1704,21 @@ public class CesiumMod implements ModInitializer {
         }
     }
 
-    /** R77: drop .converted/.skipped metadata that belonged to a database file that no longer exists. */
-    private static void clearStaleConversionMetadata(final @NotNull Path dbFile) {
+    /**
+     * R77/R80: drop stale .converted/.skipped metadata that belonged to a database file that no longer exists.
+     * For a conversion target the .skipped manifest is preserved ({@code preserveSkippedManifest}) so a failed
+     * run keeps protecting unreadable Anvil records.
+     */
+    private static void clearStaleConversionMetadata(final @NotNull Path dbFile, final boolean preserveSkippedManifest) {
         final Path finishedMarker = conversionFinishedMarker(dbFile);
         final Path manifest = dbFile.resolveSibling(dbFile.getFileName() + ".skipped");
 
         try {
             boolean removed = Files.deleteIfExists(finishedMarker);
-            removed |= Files.deleteIfExists(manifest);
+
+            if (!preserveSkippedManifest) {
+                removed |= Files.deleteIfExists(manifest);
+            }
 
             if (removed) {
                 forceParentDirectory(finishedMarker);

@@ -38,7 +38,9 @@ import java.util.stream.Stream;
 public class AnvilWorldStorage {
     private static final Pattern PATTERN_MCA = Pattern.compile("^r\\.(-?[0-9]+)\\.(-?[0-9]+)\\.mca$");
     private static final Pattern PATTERN_UID = Pattern.compile("^[0-9a-fA-F]{8}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{12}\\.(dat|json)$");
-    private static final Pattern PATTERN_TEMP = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.(dat|json)\\.tmp$");
+    // R80: writeAtomically creates a unique <uuid>.<kind>.<random>.tmp file so a pre-existing symlink at the old
+    // fixed .tmp name cannot redirect the write; stale cleanup still removes both the legacy and unique names.
+    private static final Pattern PATTERN_TEMP = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\.(dat|json)(?:\\.[0-9]+)?\\.tmp$");
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AnvilWorldStorage.class);
 
@@ -644,14 +646,48 @@ public class AnvilWorldStorage {
     }
 
     /**
+     * R80: resolves a leaf symbolic link chain to the path the player file really lives in. Writing through the
+     * link path and replacing it with an atomic move replaces the link entry itself on POSIX (and reparse points
+     * on Windows) and leaves the linked target stale. A dangling link resolves to its target path so the write
+     * recreates the target and keeps the link; an unreadable link or a chain that does not resolve throws
+     * instead of silently destroying the link.
+     */
+    private static Path resolveSymlinkTarget(final Path path) throws IOException {
+        Path current = path;
+
+        for (int depth = 0; depth < 8; depth++) {
+            if (!Files.isSymbolicLink(current)) {
+                return current;
+            }
+
+            final Path link = Files.readSymbolicLink(current);
+            final Path parent = current.getParent();
+            current = (parent == null ? link : parent.resolve(link)).normalize();
+        }
+
+        throw new IOException("Symbolic link chain did not resolve within 8 levels: " + path);
+    }
+
+    /**
      * Writes a file through a sibling temp file and an atomic move, so an interrupted conversion can not leave a
      * truncated player file behind (vanilla writes player data the same way). The temp file is removed on
      * failure; it is never read back by the converter.
+     * <p>
+     * R80: resolves a symbolic-link target first and creates a uniquely named temp file next to the real target,
+     * so exporting a player file keeps its link intact and updates the linked file instead of replacing the link
+     * entry with a local regular file (the same class of bug already fixed for config saves and compaction).
      */
     private static void writeAtomically(final Path target, final IOConsumer<Path> writer) throws IOException {
-        FileHelper.ensureDirectory(target.getParent());
+        final Path realTarget = resolveSymlinkTarget(target);
+        final Path parent = realTarget.getParent();
 
-        final Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+        if (parent == null) {
+            throw new IOException("Cannot write player data to a path without a parent directory: " + realTarget);
+        }
+
+        FileHelper.ensureDirectory(parent);
+
+        final Path temp = Files.createTempFile(parent, realTarget.getFileName().toString() + ".", ".tmp");
 
         try {
             writer.accept(temp);
@@ -663,20 +699,16 @@ public class AnvilWorldStorage {
             }
 
             try {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(temp, realTarget, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (final AtomicMoveNotSupportedException notAtomic) {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(temp, realTarget, StandardCopyOption.REPLACE_EXISTING);
             }
 
-            final Path parent = target.getParent();
-
-            if (parent != null) {
-                // Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel.
-                try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
-                    directory.force(true);
-                } catch (final IOException | RuntimeException ignored) {
-                    // The file contents themselves are already forced.
-                }
+            // Best-effort directory-entry durability (POSIX); Windows cannot open a directory channel.
+            try (final FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+                directory.force(true);
+            } catch (final IOException | RuntimeException ignored) {
+                // The file contents themselves are already forced.
             }
         } catch (final IOException | RuntimeException failure) {
             try {

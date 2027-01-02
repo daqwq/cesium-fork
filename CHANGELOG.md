@@ -1,5 +1,10 @@
 # Changelog（Cesium 26.1.1 移植修复版）
 
+## 0.3.32+26.1.1（2027-01-02，R78）
+
+- 版本号由 `0.3.31+26.1.1` 更新为 `0.3.32+26.1.1`（内容更新自动升版）。
+- ① 跳过清单豁免要求数据库真实非空（低）：openRefusal 仅在 databaseFileIsRegularNonEmpty(dbFile) 为真时接受有效 .skipped 清单豁免；0 字节 chunks.db/players.db 或悬空数据库链接不再借清单绕过 EMPTY_LEFTOVER 拒绝，hasCompletedConversionMarker 也统一要求普通非空数据库文件（0 字节库 + 有效清单 + Anvil 数据重新被拒绝且清单保留）；② 悬空数据库链接不再破坏转换元数据（低）：databaseFileMissingOrEmpty 对 NoSuchFile 检查 hasDanglingLinkEntry，悬空链接视为存在而非缺失，openDBLocked 不再清除有效的 .converted/.skipped，转向真实打开失败而不是新建空库掩盖数据；③ 已完成转换重试不再清零进度（低）：DatabaseConvert.copyAllElements 在过滤后 elementCount == 0 时保留此前单元的 current/total 计数（仅未触碰任务 total == 0 时初始化 0/0）；④ F 备份同步工具加固（tools/sync_f_backup.py，非模组运行时）：跟踪本次创建的 CREATED_DIRS 以支持全新空目标的正常创建，新增 --allow-create-in-empty-parent 显式允许已存在的空父目录（默认仍 fail-closed），ensure_dir 对已登记目录绝不重复 mkdir；snapshot_and_archive 在 current_version(top) 为 None 时中止而不是误判顶层已更新而跳过归档重建。
+
 ## 0.3.31+26.1.1（2027-01-02，R77）
 
 - 版本号由 `0.3.30+26.1.1` 更新为 `0.3.31+26.1.1`（内容更新自动升版）。

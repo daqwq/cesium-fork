@@ -475,7 +475,10 @@ public class CesiumMod implements ModInitializer {
                 // empty database and no marker, but writes a non-empty skipped-record manifest. The manifest is
                 // the proof that conversion finished and the Anvil source was intentionally preserved; refusing
                 // here locked such dimensions out with no way forward. Check it before the player-only exemption.
-                if (hasCompletedSkippedManifest(dbFile)) {
+                // R78: a non-empty manifest is only proof of a completed conversion when a real, non-empty
+                // database stands next to it. A zero-length database (or a dangling database link) still
+                // leaves the world masked by an empty database created on open, so keep the refusal.
+                if (databaseFileIsRegularNonEmpty(dbFile) && hasCompletedSkippedManifest(dbFile)) {
                     return null;
                 }
 
@@ -1549,16 +1552,9 @@ public class CesiumMod implements ModInitializer {
             return false;
         }
 
-        try {
-            return Files.size(dbFile) > 0L;
-        } catch (final NoSuchFileException absent) {
-            return false;
-        } catch (final IOException unreadable) {
-            LOGGER.warn("Could not measure {} while checking the conversion-finished marker; keeping the conservative "
-                    + "empty-database refusal", dbFile, unreadable);
-
-            return false;
-        }
+        // R78: a regular file with committed bytes is required; a directory or other non-regular entry next to
+        // the marker must not be excused by it.
+        return databaseFileIsRegularNonEmpty(dbFile);
     }
 
     /** R77: whether opening this path would create a brand-new LMDB environment (absent or zero-length file). */
@@ -1566,8 +1562,34 @@ public class CesiumMod implements ModInitializer {
         try {
             return Files.size(dbFile) == 0L;
         } catch (final NoSuchFileException absent) {
-            return true;
+            // R78: a dangling link is an existing entry that failed to resolve, not an absent database;
+            // reporting it missing made openDBLocked delete the valid conversion metadata next to it.
+            try {
+                return !FileHelper.hasDanglingLinkEntry(dbFile);
+            } catch (final UncheckedIOException unreadable) {
+                return false;
+            }
         } catch (final IOException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * R78: whether dbFile is a real, regular, non-empty database file. Zero-length files, directories and
+     * dangling symbolic links are not: opening them creates a brand-new LMDB environment, so conversion
+     * metadata belonging to a previous database must never excuse such a path as a completed conversion.
+     */
+    private static boolean databaseFileIsRegularNonEmpty(final @NotNull Path dbFile) {
+        try {
+            final BasicFileAttributes attributes = Files.readAttributes(dbFile, BasicFileAttributes.class);
+
+            return attributes.isRegularFile() && attributes.size() > 0L;
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not inspect {} while checking whether the database holds data; keeping the "
+                    + "conservative empty-database refusal", dbFile, unreadable);
+
             return false;
         }
     }

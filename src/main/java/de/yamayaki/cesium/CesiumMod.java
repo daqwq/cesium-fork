@@ -211,6 +211,11 @@ public class CesiumMod implements ModInitializer {
                 throw new IllegalStateException(refusal);
             }
 
+            // R79: a dangling database link is not an absent path that may be initialized behind the link:
+            // LMDB follows it and would create a new empty target (and its mapping) on POSIX, while the old
+            // .converted/.skipped metadata stays next to the link. Fail closed before opening the environment.
+            refuseDanglingDatabasePath(dbFile, "open or create a database through it");
+
             try {
                 FileHelper.ensureDirectory(absBase);
             } catch (final IOException i) {
@@ -363,6 +368,11 @@ public class CesiumMod implements ModInitializer {
                 }
             }
 
+            // R79: refuse to open/create through a dangling link before touching any conversion metadata.
+            // LMDB treats the unresolved path as a fresh file and can create its target; the stale marker/
+            // manifest next to the link would then be inherited by that brand-new empty database.
+            refuseDanglingDatabasePath(dbFile, "open or create a database through it");
+
             // R77: a brand-new database must not inherit conversion metadata left over from a deleted
             // predecessor. A stale .converted marker would mark the new empty file as a completed conversion
             // (hiding Anvil data restored later), and a stale .skipped manifest would likewise exempt it from the
@@ -486,7 +496,14 @@ public class CesiumMod implements ModInitializer {
                 // conversion skips a player whose .dat cannot be read, so an empty players.db next to leftover
                 // .dat files is a legitimate outcome; refusing it left the user with no way forward (running the
                 // conversion again skips the same file, deleting the database falls back to "not converted").
-                if ("players".equals(dbName) && worldHasCesiumData(dbBasePath.getParent())) {
+                // R79: this exemption is for a real, empty LMDB player database left behind by a conversion
+                // that skipped an unreadable player, not for a zero-length file or a dangling link. Those are
+                // not converted databases: opening them would initialize a brand-new empty players.db and hide
+                // the vanilla players still waiting to be converted. Require the same regular non-empty file
+                // proof as the skipped-manifest exemption above.
+                if (databaseFileIsRegularNonEmpty(dbFile)
+                        && "players".equals(dbName)
+                        && worldHasCesiumData(dbBasePath.getParent())) {
                     return null;
                 }
 
@@ -1377,6 +1394,10 @@ public class CesiumMod implements ModInitializer {
      * auto-convert path can resume the same conversion (FILL_MISSING) after the user fixes the problem.
      */
     public static void markConversionStarted(final @NotNull Path dbFile) {
+        // R79: a conversion must not start (and erase the previous .converted/.skipped proof) on a conversion
+        // target that cannot be opened because it is a dangling link; the target will still fail later, and
+        // losing the marker made the next run re-import records deleted in game from the stale Anvil snapshot.
+        refuseDanglingDatabasePath(dbFile, "start a conversion that could not open its target");
         // R77: the earlier conversion-finished marker is cleared only AFTER the protective .converting marker is
         // durable (see the second try block below). Deleting it first meant a failed marker write erased the
         // proof of a finished empty database. Retries of a finished database (finishedBefore) never call
@@ -1559,8 +1580,10 @@ public class CesiumMod implements ModInitializer {
 
     /** R77: whether opening this path would create a brand-new LMDB environment (absent or zero-length file). */
     private static boolean databaseFileMissingOrEmpty(final @NotNull Path dbFile) {
+        final BasicFileAttributes attributes;
+
         try {
-            return Files.size(dbFile) == 0L;
+            attributes = Files.readAttributes(dbFile, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
             // R78: a dangling link is an existing entry that failed to resolve, not an absent database;
             // reporting it missing made openDBLocked delete the valid conversion metadata next to it.
@@ -1571,6 +1594,44 @@ public class CesiumMod implements ModInitializer {
             }
         } catch (final IOException unreadable) {
             return false;
+        }
+
+        // R79: only a real zero-length regular file will be initialized as a fresh LMDB environment. Other
+        // existing entries (a directory, junction or special file) make the open fail; reporting them "empty"
+        // made openDBLocked delete their conversion metadata before that failure.
+        return attributes.isRegularFile() && attributes.size() == 0L;
+    }
+
+    /**
+     * R79: whether dbFile cannot be resolved because it is, or lies behind, a dangling symbolic link/junction.
+     * A dangling link is an existing entry whose target is missing: LMDB would otherwise treat the path as a
+     * brand-new file and (where the target's parent exists) initialize the target through the link, leaving
+     * stale conversion metadata next to the link to be inherited by the new empty database. Attribute
+     * inspection failures that are not a plain NoSuchFile are left to the subsequent open to report.
+     */
+    private static boolean databasePathIsDangling(final @NotNull Path dbFile) {
+        try {
+            Files.readAttributes(dbFile, BasicFileAttributes.class);
+
+            return false;
+        } catch (final NoSuchFileException absent) {
+            try {
+                return FileHelper.hasDanglingLinkEntry(dbFile);
+            } catch (final UncheckedIOException unreadable) {
+                // Fail closed: an unresolvable entry that cannot even be inspected must not be initialized.
+                return true;
+            }
+        } catch (final IOException unreadable) {
+            return false;
+        }
+    }
+
+    /** R79: fail closed before opening or starting a conversion through a dangling database link. */
+    private static void refuseDanglingDatabasePath(final @NotNull Path dbFile, final @NotNull String action) {
+        if (databasePathIsDangling(dbFile)) {
+            throw new IllegalStateException("The Cesium database path " + dbFile
+                    + " is a dangling symbolic link or lies behind one; refusing to " + action
+                    + ". Restore the link target or remove the link first.");
         }
     }
 

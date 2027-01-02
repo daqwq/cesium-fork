@@ -1,7 +1,7 @@
 # R77：第十一轮缺陷复核与 0.3.31 修复报告
 
 日期：2027-01-02
-范围：在 R76 之后对六条源码线（`26.1/26.1.1/26.1.2/26.2/26.3/26.4`，公共源码一致）做三路只读审查（A：转换/守卫/导出/界面；B：存储/编解码/配置；C：Mixin/C2ME/生命周期），重点复核 R76 改动的回归风险，候选逐条在源码与字节码上复核后修复，覆盖新数据库继承旧转换元数据（.converted/.skipped）与完成标记严格校验、空源导出守卫按 (kind,key) 保护、压实临时路径与真实数据库同名冲突、标记创建顺序、完成标记与进行中标记并存的崩溃恢复，以及 `traverseFiles` 悬空链接探测的异常包装；全部修复在六个仓库同步应用。C 路审查未发现新的真实缺陷。
+范围：在 R76 之后对六条源码线（`26.1/26.1.1/26.1.2/26.2/26.3/26.4`，公共源码一致）做三路只读审查（A：转换/守卫/导出/界面；B：存储/编解码/配置；C：Mixin/C2ME/生命周期），重点复核 R76 改动的回归风险，候选逐条在源码与字节码上复核后修复，覆盖新数据库继承旧转换元数据、交付同步工具对 F: 瞬时空列表与 mkdir 的防护（.converted/.skipped）与完成标记严格校验、空源导出守卫按 (kind,key) 保护、压实临时路径与真实数据库同名冲突、标记创建顺序、完成标记与进行中标记并存的崩溃恢复，以及 `traverseFiles` 悬空链接探测的异常包装；全部修复在六个仓库同步应用。C 路审查未发现新的真实缺陷。
 版本：七个交付号统一从 `0.3.30+<mc>` 升为 **`0.3.31+<mc>`**（`tools/bump_version.py`；`cesium-26.4` 同时产出 `0.3.31+26.4` 与 `0.3.31+26.4.1`）。
 规则：继续遵守用户规则——**所有 `PUBLISHING.md` 未修改、未删除**（根 `PUBLISHING.md` SHA-256 仍为 `bf3999cdc0917da06af56380d76c6fb4d8db0e36948463b2dce804f81515cb7f`）。
 
@@ -49,7 +49,14 @@
 - **修改**：`NoSuchFileException` 分支中把 `hasDanglingLinkEntry` 包在 try/catch `UncheckedIOException`：取出 `getCause()` 若为 `IOException` 直接抛出（由外层 `traverseFilesSafe` 包装为 `RuntimeException(onError, i)`），否则重新抛出；正常悬空判定仍抛带路径的 `IOException`。
 - **验证**：代码/字节码路径复核（`traverseFilesSafe` 只捕获 IOException 的既有行为）；R74/R76 遍历与转换探针、七版探针的正常/悬空路径回归通过。异常注入条件（NOFOLLOW 读取权限/共享冲突）在无头环境难以构造。
 
-### 1.7 复核后未改/已知项
+### 1.7 【中：交付工具/防数据丢失】`sync_f_backup.py` 把 123云盘的成功空列表当作“目录不存在”，且 `main` 无条件 `TARGET.mkdir(exist_ok=True)`
+
+- **位置**：`tools/sync_f_backup.py`（`child_exists`、`ensure_dir`、`main`；补丁脚本 `e2e/r77/patch_sync_f_safety.py`）。
+- **成因**：R77 dry-run 实测 F:/mod/cesium-fork 被 123云盘 provider 瞬时返回**成功但空**的列表（实际有 98 套）；`child_exists` 收到 `names is not None` 便立刻 `return d.name in names`，把所有 MC 顶层目录误判为不存在，`sync_version` 打印 `new -> 0.3.31`（若真实同步在此状态运行，将跳过归档并可能对既有目录写入/重建——与 R74 事故同一类风险）。此外 `main` 开头无条件 `TARGET.mkdir(parents=True, exist_ok=True)`：pathlib 在目录已存在时仍会发出 `mkdir` 调用（含 dry-run），本次 dry-run 期间 123云盘因此创建了空的兄弟目录 `F:/mod/cesium-fork(1)`。
+- **修改**：`child_exists` 改为连续 6 次**非空**父目录列表都缺失该名字才判定不存在；空列表视为瞬态、重置计数并退避重试（30 次仍无法可靠列出则中止）；`ensure_dir` 的父目录确认循环遇到空列表直接中止，不计数为“确认不存在”；`main` 删除 `TARGET.mkdir(exist_ok=True)`，仅在 `child_exists(TARGET)` 可靠判定不存在时调用 `ensure_dir(TARGET)`，且 dry-run 永不创建/写入（目标不存在时打印提示并返回）。已只读确认 `F:/mod/cesium-fork(1)` 连续为空后移除，F:/mod 恢复仅含 `cesium-fork`。
+- **验证**：修复后 `--dry-run` 正确输出 7 个 `archive 0.3.30 -> 0.3.30/` 与 `0.3.31` 顶层更新（无 `new` 误判、未产生新目录）；随后真实同步按安全协议完成（见 §5）。`F:/mod` 列表仅 `['cesium-fork']`，原 98 套历史归档在同步前已确认完好（各 MC 21 项 = 13 归档 + 8 顶层文件，顶层 0.3.30）。
+
+### 1.8 复核后未改/已知项
 
 - **C 路审查**（Mixin 目标/描述符/注入顺序、C2ME 兼容、`ServerLevelLifecycle`/`PlayerDatabaseHolder`、IOWorker hooks、accessors、世界升级器、`MixinMain`、玩家存储、客户端界面）：逐项核对源码与 26.1–26.4.1 字节码（含 26.1/26.1.1/26.1.2 18 个 Mixin 目标类 javap 对比一致、26.4 DebugGroupContents 局部槽与 `initCesiumChunkStorage` 顺序、玩家 NBT/JSON 重定向描述符、C2ME 7 个重载描述符、升级器短路/关闭顺序），未发现新的真实缺陷。已知 deferred 项 C-2（C2ME 手动关闭 `rewrites.chunkio` 保留 `chunk-serializer` 的 raw 路径绕过 Cesium）维持 deferred（配置规避：同时启用 `rewrites.chunkio` 或关闭 chunk serializer）。
 - **其余复核**：`isUnconvertedDimension` 为未使用死代码；`hasCompletedSkippedManifest` 对悬空/不可读清单返回 false（保守 EMPTY_LEFTOVER 拒绝）；`committedRecordsState` 对 0 字节库返回 EMPTY；`AnvilWorldStorage` 直接 `probeRegion/get` 悬空文件路径仅在转换枚举前已被 `traverseFiles` 拦截（或按 IOException unreadable），未单独调整其 catch；`KVDatabase.quarantine`/`SerializingCursor`/`LMDBInstance`/zstd/config 等按 B 路复核清单核对无新问题。
@@ -96,4 +103,6 @@
 
 ## 5. GitHub 与 F 盘备份
 
-<!-- R77_SECTION_5_PENDING -->
+- **GitHub 发布**：`tools/publish_github.py` 发布 0.3.31 七版（`e2e/r77/logs/publish-github.log` `PUBLISH_GITHUB_OK`），每版 4 附件（jar、sources.jar、release.zip、SHA256SUMS.txt），新增 7 个 Release / 28 个附件；历史 `0.3.17`–`0.3.30` 的 98 个 Release / 392 个附件全部保留，合计 **105 个 Release / 420 个附件**。`e2e/r77/verify_github.py` 复核 105/420、0.3.31 七版全部附件 digest 与桌面一致、7 个源码分支 HEAD 与 7 个标签均与本地发布仓一致；`main` 分支 `docs/R77-AUDIT-FIX.md`（及 R67–R76）、`USAGE.md`、`CHANGELOG.md` 可访问（HTTP 200），`MOD-DESCRIPTION.md`、`PUBLISHING.md` 未上传（HTTP 404）；`VERIFY_GITHUB_OK`（`e2e/r77/logs/verify-github-1.log`；本节补全推送后再次复核见 `verify-github-2.log`）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：7 个 MC 目录顶层为 `0.3.31+<mc>`（8 文件），原 `0.3.30` 归档为 `<mc>/0.3.30/`；每 MC 顶层 + `0.3.17/`–`0.3.31/` 十四个归档 = 15 套，合计 **105 套目录**；每套恰好 8 文件且不含 `PUBLISHING.md`/`USAGE.md`；根 `USAGE.md` 与桌面一致。`e2e/r77/verify_f_final.py` 逐字节核对根 USAGE + 105×8 共 **841 项 0 不一致**（`0.3.23`–`0.3.31` 归档的 release.zip 先核对 GitHub 资产 SHA-256 digest 一致，再展开校验其余成员）；`e2e/r77/check_f_sha256sum.py` 105/105 目录 `sha256sum -c` 通过 `F_SHA256SUM_ALL_OK`（`e2e/r77/logs/f-sha256sum-all.log`）；`tools/sync_f_backup.py` 复核 `F_BACKUP_SYNC_OK`（`e2e/r77/logs/f-backup-sync.log`）。
+- **本轮同步情况**：本次 7 个 `0.3.30` 归档目录均一次创建成功，未出现 `(1)` 冲突副本。同步仍遵循“删除→等待 15 秒→`xb` 新建→settle→校验”的规则。

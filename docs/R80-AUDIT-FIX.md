@@ -32,7 +32,14 @@
 - **修改**：新增 `resolveSymlinkTarget(Path)`（循环 `Files.isSymbolicLink`/`readSymbolicLink`，相对目标按链接所在目录解析，最多 8 层；悬空链接解析到目标路径以便重建目标并保留链接，读取链接失败或链过长抛 `IOException` 而不是破坏链接）；`writeAtomically` 先解析 `realTarget`，在 `realTarget.getParent()`（缺失则报错）创建目录，并用 `Files.createTempFile(parent, realTarget.getFileName() + ".", ".tmp")` 生成唯一临时文件，写入/force 后原子移动到 `realTarget`，最后 force 真实父目录；失败清理临时文件。`PATTERN_TEMP` 放宽为匹配旧 `<uuid>.(dat|json).tmp` 与新的 `<uuid>.(dat|json).<digits>.tmp`，`deleteStaleTempFiles` 仍能清理旧/新残留。
 - **验证**：`R80LogicProbe`：当前 Windows 账户无创建文件符号链接权限（`FileSystemException`，与 R76/R77 环境限制相同），符号链接导出 4 项在探针中跳过，修复按代码路径复核（`resolveSymlinkTarget` 逻辑与 `CesiumConfig.resolveConfigTarget` 同类且链过长/不可读 fail-closed）；可执行的回归检查通过：`PATTERN_TEMP` 清理旧固定 `.tmp` 与新唯一 `.tmp` 文件，0.3.33 对照新唯一名不被清理（1 项失败）；R73/R76/R79 玩家存储与临时文件探针回归通过。
 
-### 1.4 复核后未改/已知项
+### 1.5 【低中：发布工具】`publish_github.py` 把完整 RELEASE-NOTES 作为 curl `-d` 命令行参数，Windows 报 WinError 206 导致发布中断
+
+- **位置**：`tools/publish_github.py`（`curl`）。
+- **成因**：`sync_releases` 把整个 `RELEASE-NOTES.md` 放入 Release JSON 的 `body`，`curl()` 用 `-d <json>` 作为进程参数传递；RELEASE-NOTES 随版本持续累积（26.4 已超过 32 KB），本轮发布 0.3.34+26.4 时触发 Windows `CreateProcess` `FileNotFoundError: [WinError 206] 文件名或扩展名太长`。前 5 个版本（0.3.34+26.1 至 +26.3）已上传，后 2 个中断；脚本按 digest/已有 Release 幂等，可直接重跑续传。
+- **修改**：`curl()` 在 `body is not None` 时把 JSON 写入 `e2e/r60/tmp/request.json`，改用 `--data-binary @<file>` 传给 curl，命令行长度不再随 Release 正文增长；token 仍走 Authorization header，附件上传保持 `--data-binary @file`。
+- **验证**：首轮失败日志 `e2e/r80/logs/publish-github-attempt1.log`；修复后重跑 `python tools/publish_github.py` 补齐 0.3.34+26.4 与 0.3.34+26.4.1 两个 Release / 8 个附件，输出 `PUBLISH_GITHUB_OK`（`e2e/r80/logs/publish-github.log`），随后 `verify_github.py` 126/504 全部附件 digest 一致。
+
+### 1.6 复核后未改/已知项
 
 - C 路审查确认无 Mixin 目标/描述符/注入顺序、C2ME 兼容、ServerLevelLifecycle/PlayerDatabaseHolder、IOWorker hooks、世界升级器、MixinMain 或客户端界面的新缺陷（C2ME 13 个描述符在 7 个构建均存在；R79 改动路径回归正常）；C2ME `rewrites.chunkio` 关而 `chunk-serializer` 开时 raw 路径绕过 Cesium 维持 R66 起 deferred（配置规避）。
 - R79 玩家豁免非空校验、悬空链接 openDBLocked/openDBExclusive 拒绝、`markConversionStarted` 保留证明、`databaseFileMissingOrEmpty` 严格 `isRegularFile`，以及 R77 元数据顺序/空源导出按 kind/压实别名/R78 重试进度等复核无回归；B 路对 LMDB 红线、ZSTD 帧解析/内存上限、序列化器、配置读写/隔离均未发现新问题。
@@ -50,6 +57,7 @@
 - **C2ME raw 路径**：`C2ME_RAW_OK`（`e2e/r80/logs/c2me-raw.out`）。
 - **源行尾**：`e2e/r80/check_eol_vs_r79.py` 对比 0.3.33 sources.jar：全部 Java 文件行尾风格保持不变（`R80_EOL_PRESERVED_OK`）。
 - **交付**：`update_delivery_0334.py` + `finalize_all.py` `FINALIZE_ALL_OK`；7 个目录 `sha256sum -c` / zip 内部校验全部通过；PUBLISHING 冻结未动。
+- **发布工具**：`tools/publish_github.py` 修复 JSON 请求体命令行长度（见 §1.5）：首轮在 `0.3.34+26.4` 处 WinError 206 中断（`publish-github-attempt1.log`），改 `--data-binary @e2e/r60/tmp/request.json` 后重跑补齐剩余 2 个 Release/8 附件 `PUBLISH_GITHUB_OK`（`publish-github.log`）；`e2e/r80/verify_github.py` 复核 **126 Releases / 504 assets**、0.3.34 七版 digest 一致。
 
 ## 3. 源码提交与版本
 
@@ -80,4 +88,6 @@
 
 ## 5. GitHub 与 F 盘备份
 
-<!-- R80_SECTION_5_PENDING -->
+- **GitHub 发布**：`tools/publish_github.py` 发布 0.3.34 七版（`e2e/r80/logs/publish-github.log` `PUBLISH_GITHUB_OK`），每版 4 附件（jar、sources.jar、release.zip、SHA256SUMS.txt），新增 7 个 Release / 28 个附件；历史 `0.3.17`–`0.3.33` 的 119 个 Release / 476 个附件全部保留，合计 **126 个 Release / 504 个附件**。`e2e/r80/verify_github.py` 复核 126/504、0.3.34 七版全部附件 digest 与桌面一致、7 个源码分支 HEAD 与 7 个标签均与本地发布仓一致；`main` 分支 `docs/R80-AUDIT-FIX.md`（及 R67–R79）、`USAGE.md`、`CHANGELOG.md` 可访问（HTTP 200），`MOD-DESCRIPTION.md`、`PUBLISHING.md` 未上传（HTTP 404）；`VERIFY_GITHUB_OK`（`e2e/r80/logs/verify-github-1.log`；本节补全推送后再次复核见 `verify-github-2.log`）。
+- **F 盘备份**（`F:\mod\cesium-fork`）：7 个 MC 目录顶层为 `0.3.34+<mc>`（8 文件），原 `0.3.33` 归档为 `<mc>/0.3.33/`；每 MC 顶层 + `0.3.17/`–`0.3.33/` 十七个归档 = 18 套，合计 **126 套目录**；每套恰好 8 文件且不含 `PUBLISHING.md`/`USAGE.md`；根 `USAGE.md` 与桌面一致。`e2e/r80/verify_f_final.py` 逐字节核对根 USAGE + 126×8 共 **1009 项 0 不一致**（`0.3.23`–`0.3.33` 归档的 release.zip 先核对 GitHub 资产 SHA-256 digest 一致，再展开校验其余成员）；`e2e/r80/check_f_sha256sum.py` 126/126 目录 `sha256sum -c` 通过 `F_SHA256SUM_ALL_OK`（`e2e/r80/logs/f-sha256sum-all.log`）；`tools/sync_f_backup.py` 复核 `F_BACKUP_SYNC_OK`（`e2e/r80/logs/f-backup-sync.log`）。
+- **本轮同步情况**：本次 7 个 `0.3.33` 归档目录均一次创建成功，未出现 `(1)` 冲突副本。同步仍遵循“删除→等待 15 秒→`xb` 新建→settle→校验”的规则。

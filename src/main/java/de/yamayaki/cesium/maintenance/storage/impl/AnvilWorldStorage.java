@@ -96,6 +96,25 @@ public class AnvilWorldStorage {
             return new ArrayList<>(positions);
         }
 
+        /** R77: keys of one sub-store only (for per-kind MIRROR protection accounting in the export guard). */
+        public @NotNull List<ChunkPos> getChunkKeys() {
+            return this.collectKeys(this.chunkData.path());
+        }
+
+        public @NotNull List<ChunkPos> getPoiKeys() {
+            return this.collectKeys(this.poiData.path());
+        }
+
+        public @NotNull List<ChunkPos> getEntityKeys() {
+            return this.collectKeys(this.entityData.path());
+        }
+
+        private @NotNull List<ChunkPos> collectKeys(final Path directory) {
+            final Set<ChunkPos> positions = new LinkedHashSet<>();
+            this.collectPositions(directory, positions);
+            return new ArrayList<>(positions);
+        }
+
         private void collectPositions(final Path directory, final Set<ChunkPos> positions) {
             // The walk stream holds directory handles until it is closed; the converter used to leak them on
             // every run (and Windows then refuses to rename or delete the world folder).
@@ -370,6 +389,25 @@ public class AnvilWorldStorage {
             this.collectPlayers(this.statsData.basePath(), ".json", keys);
             this.collectPlayers(this.advancementsData.basePath(), ".json", keys);
 
+            return new ArrayList<>(keys);
+        }
+
+        /** R77: keys of one player sub-store only (for per-kind MIRROR protection accounting). */
+        public @NotNull List<UUID> getPlayerKeys() {
+            return this.collectKeys(this.playerData.basePath(), ".dat");
+        }
+
+        public @NotNull List<UUID> getAdvancementKeys() {
+            return this.collectKeys(this.advancementsData.basePath(), ".json");
+        }
+
+        public @NotNull List<UUID> getStatisticsKeys() {
+            return this.collectKeys(this.statsData.basePath(), ".json");
+        }
+
+        private @NotNull List<UUID> collectKeys(final Path directory, final String extension) {
+            final Set<UUID> keys = new LinkedHashSet<>();
+            this.collectPlayers(directory, extension, keys);
             return new ArrayList<>(keys);
         }
 

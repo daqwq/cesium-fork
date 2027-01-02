@@ -27,6 +27,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -425,11 +426,18 @@ public class DatabaseConvert extends AbstractTask {
         // side without the stale-temp cleanup: this pass only counts and must not modify anything before the copy
         // phase runs (same invariant as the dimension side below).
         if (!CesiumMod.hasNothingToExport(playerRoot, "players")) {
-            final Set<Object> protectedKeys = this.mirrorProtectedKeys(
+            final Map<String, Set<Object>> protectedByKind = this.mirrorProtectedByKind(
                     playerRoot.resolve(CesiumMod.dbFileName("players")), "the Anvil player data");
 
             try (final IPlayerStorage players = new AnvilWorldStorage.PlayerStorage(playerRoot, false)) {
-                targetRecords += players.getAllKeys().stream().filter(key -> !protectedKeys.contains(key)).count();
+                if (!(players instanceof AnvilWorldStorage.PlayerStorage anvilPlayers)) {
+                    throw new IllegalStateException("Unexpected Anvil player storage implementation "
+                            + players.getClass().getName());
+                }
+
+                targetRecords += countUnprotected(anvilPlayers.getPlayerKeys(), protectedByKind.get(IWorldStorage.KIND_PLAYER))
+                        + countUnprotected(anvilPlayers.getAdvancementKeys(), protectedByKind.get(IWorldStorage.KIND_ADVANCEMENTS))
+                        + countUnprotected(anvilPlayers.getStatisticsKeys(), protectedByKind.get(IWorldStorage.KIND_STATISTICS));
             } catch (final Exception e) {
                 throw this.guardCountingFailed("the Anvil player data", e);
             }
@@ -440,14 +448,21 @@ public class DatabaseConvert extends AbstractTask {
                 continue;
             }
 
-            final Set<Object> protectedKeys = this.mirrorProtectedKeys(
+            final Map<String, Set<Object>> protectedByKind = this.mirrorProtectedByKind(
                     dimensionPath.resolve(CesiumMod.dbFileName("chunks")), "the Anvil data of " + dimensionPath);
 
             // The target side is only COUNTED here - it must not be written to or cleaned up
             // before the copy phase runs. Opening it with cleanup enabled would delete the
             // empty region files the copy is about to fill.
             try (final IDimensionStorage dimension = this.cStorage(dimensionPath, false, false)) {
-                targetRecords += dimension.getAllKeys().stream().filter(key -> !protectedKeys.contains(key)).count();
+                if (!(dimension instanceof AnvilWorldStorage.DimensionStorage anvilDimension)) {
+                    throw new IllegalStateException("Unexpected Anvil dimension storage implementation "
+                            + dimension.getClass().getName());
+                }
+
+                targetRecords += countUnprotected(anvilDimension.getChunkKeys(), protectedByKind.get(IWorldStorage.KIND_CHUNK))
+                        + countUnprotected(anvilDimension.getPoiKeys(), protectedByKind.get(IWorldStorage.KIND_POI))
+                        + countUnprotected(anvilDimension.getEntityKeys(), protectedByKind.get(IWorldStorage.KIND_ENTITY));
             } catch (final Exception e) {
                 throw this.guardCountingFailed("the Anvil data of " + dimensionPath, e);
             }
@@ -559,18 +574,29 @@ public class DatabaseConvert extends AbstractTask {
      * counting those protected keys as data that would be deleted refused a safe no-op export with a circular
      * "delete the empty database first" message. A damaged manifest still fails closed through the caller.
      */
-    private Set<Object> mirrorProtectedKeys(final Path dbFile, final String unit) {
-        final Set<Object> protectedKeys = new LinkedHashSet<>();
-
+    private Map<String, Set<Object>> mirrorProtectedByKind(final Path dbFile, final String unit) {
         try {
-            for (final Set<Object> keys : readSkippedManifest(skippedManifest(dbFile)).values()) {
-                protectedKeys.addAll(keys);
-            }
+            return readSkippedManifest(skippedManifest(dbFile));
         } catch (final Exception failure) {
             throw this.guardCountingFailed(unit + " skipped-record manifest", failure);
         }
+    }
 
-        return protectedKeys;
+    /** R77: count target records whose (kind, key) is not protected by the same-kind manifest entries. */
+    private static long countUnprotected(final Collection<?> keys, final Set<Object> protectedKeys) {
+        if (protectedKeys == null || protectedKeys.isEmpty()) {
+            return keys.size();
+        }
+
+        long count = 0;
+
+        for (final Object key : keys) {
+            if (!protectedKeys.contains(key)) {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private void prepareMirrorProtection(final Path dbFile) {

@@ -889,8 +889,13 @@ public class DatabaseConvert extends AbstractTask {
             // Reset the completed counter *before* the total. The other order lets the render thread observe
             // "old completed / new total" for one frame (e.g. 8100 / 1764), which draws the progress bar past
             // the right edge of the screen at every stage change.
-            this.currentElement.set(0);
-            this.totalElements.set(elementCount);
+            // R78: a finished-conversion retry whose restricted keys match no source key of this unit has
+            // elementCount == 0. Keep the progress accumulated by the earlier units instead of wiping the whole
+            // conversion to 0 / 0; only an untouched phase (total still 0) starts at 0 / 0.
+            if (elementCount > 0 || this.totalElements.get() == 0) {
+                this.currentElement.set(0);
+                this.totalElements.set(elementCount);
+            }
         }
 
         final int taskCount = Runtime.getRuntime().availableProcessors();

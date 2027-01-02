@@ -92,7 +92,24 @@ public class FileHelper {
         try {
             attributes = Files.readAttributes(searchPath, BasicFileAttributes.class);
         } catch (final NoSuchFileException absent) {
-            if (hasDanglingLinkEntry(searchPath)) {
+            final boolean dangling;
+
+            try {
+                dangling = hasDanglingLinkEntry(searchPath);
+            } catch (final UncheckedIOException unreadable) {
+                // R77: hasDanglingLinkEntry can itself fail with UncheckedIOException (NOFOLLOW/ancestor attribute
+                // read failure); unwrap it to IOException here so traverseFilesSafe's localized onError wrapper
+                // still applies instead of leaking a generic UncheckedIOException to the caller.
+                final IOException cause = unreadable.getCause();
+
+                if (cause != null) {
+                    throw cause;
+                }
+
+                throw unreadable;
+            }
+
+            if (dangling) {
                 // R76: the entry exists (it is a dangling link or lies behind one), so this is an unreadable
                 // source, not an absent one. Returning an empty stream silently dropped every record behind it.
                 throw new IOException("Search path is a dangling symbolic link or lies behind one: " + searchPath);

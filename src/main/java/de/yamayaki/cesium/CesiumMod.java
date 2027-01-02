@@ -363,6 +363,15 @@ public class CesiumMod implements ModInitializer {
                 }
             }
 
+            // R77: a brand-new database must not inherit conversion metadata left over from a deleted
+            // predecessor. A stale .converted marker would mark the new empty file as a completed conversion
+            // (hiding Anvil data restored later), and a stale .skipped manifest would likewise exempt it from the
+            // empty-leftover guard. Only metadata is cleared here; a .converting marker of an in-progress
+            // conversion is left untouched.
+            if (mode != OpenMode.CONVERSION_SOURCE && databaseFileMissingOrEmpty(dbFile)) {
+                clearStaleConversionMetadata(dbFile);
+            }
+
             // A conversion SOURCE is opened strictly read-only (MDB_RDONLY, no MDB_CREATE, no mapSize change) so
             // counting or exporting from it can never create missing buckets or write into the source file.
             final boolean readOnlySource = mode == OpenMode.CONVERSION_SOURCE;
@@ -436,7 +445,18 @@ public class CesiumMod implements ModInitializer {
         final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
 
         if (FileHelper.existsStrict(conversionMarker(dbFile))) {
-            return new Refusal(RefusalKind.IN_PROGRESS, dbFile, null);
+            if (hasCompletedConversionMarker(dbFile)) {
+                // R77: markConversionFinished writes and fsyncs .converted BEFORE removing .converting, and
+                // markConversionStarted deletes the old .converted before creating a new .converting marker. Both
+                // markers together therefore mean a finished conversion crashed while removing .converting.
+                // Treat the database as finished and drop the stale in-progress marker; refusing here would send
+                // the user into a full FILL_MISSING resume that resurrects records deleted in game.
+                clearStaleInProgressMarker(dbFile);
+                LOGGER.warn("Found {} next to the conversion-finished marker {}; treating the conversion as finished",
+                        conversionMarker(dbFile).getFileName(), conversionFinishedMarker(dbFile).getFileName());
+            } else {
+                return new Refusal(RefusalKind.IN_PROGRESS, dbFile, null);
+            }
         }
 
         if (FileHelper.existsStrict(dbFile)) {
@@ -1016,7 +1036,19 @@ public class CesiumMod implements ModInitializer {
     public static boolean isFinishedConversion(final @NotNull Path dbBasePath, final @NotNull String dbName) {
         final Path dbFile = dbBasePath.resolve(dbFileName(dbName));
 
-        if (FileHelper.existsStrict(conversionMarker(dbFile)) || !FileHelper.existsStrict(dbFile)) {
+        final boolean inProgressMarker = FileHelper.existsStrict(conversionMarker(dbFile));
+
+        if (inProgressMarker) {
+            if (!hasCompletedConversionMarker(dbFile)) {
+                return false;
+            }
+
+            // R77: both markers present means the conversion finished and crashed while clearing .converting
+            // (see openRefusal); drop the stale marker and treat the database as finished.
+            clearStaleInProgressMarker(dbFile);
+        }
+
+        if (!FileHelper.existsStrict(dbFile)) {
             return false;
         }
 
@@ -1342,21 +1374,11 @@ public class CesiumMod implements ModInitializer {
      * auto-convert path can resume the same conversion (FILL_MISSING) after the user fixes the problem.
      */
     public static void markConversionStarted(final @NotNull Path dbFile) {
-        // R76: starting a new conversion invalidates any earlier conversion-finished marker. Keeping a stale one
-        // next to a database that is about to be (re)built could later expose a partially converted database as
-        // finished if the protective marker disappeared. Retries of a finished database (finishedBefore) never
-        // call markConversionStarted, so they keep their proof.
+        // R77: the earlier conversion-finished marker is cleared only AFTER the protective .converting marker is
+        // durable (see the second try block below). Deleting it first meant a failed marker write erased the
+        // proof of a finished empty database. Retries of a finished database (finishedBefore) never call
+        // markConversionStarted, so they keep their proof.
         final Path finishedMarker = conversionFinishedMarker(dbFile);
-
-        try {
-            if (Files.deleteIfExists(finishedMarker)) {
-                forceParentDirectory(finishedMarker);
-            }
-        } catch (final IOException failure) {
-            throw new RuntimeException("Could not clear the previous conversion-finished marker " + finishedMarker
-                    + "; refusing to convert without a clean state", failure);
-        }
-
         final Path marker = conversionMarker(dbFile);
         final boolean markerExistedBefore = FileHelper.existsStrict(marker);
 
@@ -1417,6 +1439,30 @@ public class CesiumMod implements ModInitializer {
             throw new RuntimeException("Could not create the conversion marker " + marker
                     + "; refusing to convert without it (the open guard could not prove the result is complete)",
                     failure);
+        }
+
+        try {
+            // R77: invalidate the earlier conversion-finished marker only now that the new in-progress marker is
+            // durable. If clearing it fails, remove a marker this attempt created again so the previous state
+            // (the finished proof) stays untouched.
+            if (Files.deleteIfExists(finishedMarker)) {
+                forceParentDirectory(finishedMarker);
+            }
+        } catch (final IOException failure) {
+            if (!markerExistedBefore) {
+                try {
+                    Files.deleteIfExists(marker);
+                } catch (final IOException cleanupFailure) {
+                    try {
+                        failure.addSuppressed(cleanupFailure);
+                    } catch (final Throwable ignored) {
+                        // Reporting the original marker failure must never fail on bookkeeping.
+                    }
+                }
+            }
+
+            throw new RuntimeException("Could not clear the previous conversion-finished marker " + finishedMarker
+                    + "; refusing to convert without a clean state", failure);
         }
     }
 
@@ -1483,7 +1529,23 @@ public class CesiumMod implements ModInitializer {
      * file can never be excused by a leftover marker.
      */
     private static boolean hasCompletedConversionMarker(final Path dbFile) {
-        if (!FileHelper.existsStrict(conversionFinishedMarker(dbFile))) {
+        final Path finishedMarker = conversionFinishedMarker(dbFile);
+        final BasicFileAttributes markerAttributes;
+
+        try {
+            markerAttributes = Files.readAttributes(finishedMarker, BasicFileAttributes.class);
+        } catch (final NoSuchFileException absent) {
+            return false;
+        } catch (final IOException unreadable) {
+            LOGGER.warn("Could not inspect {} while checking the conversion-finished marker; keeping the conservative "
+                    + "empty-database refusal", finishedMarker, unreadable);
+
+            return false;
+        }
+
+        // R77: only a regular non-empty marker proves a completed conversion; a directory, a zero-length file or
+        // a dangling link (which the following lookup rejects as absent) is not proof.
+        if (!markerAttributes.isRegularFile() || markerAttributes.size() == 0L) {
             return false;
         }
 
@@ -1496,6 +1558,48 @@ public class CesiumMod implements ModInitializer {
                     + "empty-database refusal", dbFile, unreadable);
 
             return false;
+        }
+    }
+
+    /** R77: whether opening this path would create a brand-new LMDB environment (absent or zero-length file). */
+    private static boolean databaseFileMissingOrEmpty(final @NotNull Path dbFile) {
+        try {
+            return Files.size(dbFile) == 0L;
+        } catch (final NoSuchFileException absent) {
+            return true;
+        } catch (final IOException unreadable) {
+            return false;
+        }
+    }
+
+    /** R77: drop .converted/.skipped metadata that belonged to a database file that no longer exists. */
+    private static void clearStaleConversionMetadata(final @NotNull Path dbFile) {
+        final Path finishedMarker = conversionFinishedMarker(dbFile);
+        final Path manifest = dbFile.resolveSibling(dbFile.getFileName() + ".skipped");
+
+        try {
+            boolean removed = Files.deleteIfExists(finishedMarker);
+            removed |= Files.deleteIfExists(manifest);
+
+            if (removed) {
+                forceParentDirectory(finishedMarker);
+            }
+        } catch (final IOException failure) {
+            throw new RuntimeException("Could not clear stale conversion metadata next to the new database " + dbFile
+                    + "; refusing to create it with inherited markers", failure);
+        }
+    }
+
+    /** R77: remove the stale in-progress marker of a conversion that already wrote its finished marker. */
+    private static void clearStaleInProgressMarker(final @NotNull Path dbFile) {
+        final Path marker = conversionMarker(dbFile);
+
+        try {
+            if (Files.deleteIfExists(marker)) {
+                forceParentDirectory(marker);
+            }
+        } catch (final IOException failure) {
+            LOGGER.warn("Could not remove the stale in-progress marker {} of a finished conversion", marker, failure);
         }
     }
 

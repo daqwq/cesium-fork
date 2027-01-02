@@ -122,7 +122,6 @@ public class DatabaseCompact extends AbstractTask {
         // keep the .copy next to the real file so the atomic replace replaces the real database and the link
         // stays valid.
         final Path realSource;
-        final Path target;
 
         try {
             realSource = source.toRealPath();
@@ -131,7 +130,21 @@ public class DatabaseCompact extends AbstractTask {
                     + " while compacting " + dbBasePath + ".", unresolved);
         }
 
-        target = realSource.resolveSibling(dbName + ".copy");
+        // R77: never let the temporary copy path denote the real database itself. A symlink such as
+        // chunks.db -> chunks.copy makes the obvious sibling name equal realSource; deleting it before the copy
+        // would unlink (POSIX) or fail and then delete (Windows) the only real database. Pick a sibling candidate
+        // that is neither the same path nor an alias (existing hardlink/symlink) of the real file.
+        Path target = realSource.resolveSibling(dbName + ".copy");
+
+        try {
+            for (int suffix = 1; target.equals(realSource)
+                    || (Files.exists(target) && Files.isSameFile(target, realSource)); suffix++) {
+                target = realSource.resolveSibling(dbName + ".copy." + suffix);
+            }
+        } catch (final IOException failure) {
+            throw new IllegalStateException("Could not choose a temporary compaction copy path next to " + realSource
+                    + " while compacting " + dbBasePath + ".", failure);
+        }
 
         // R46-06: compact through an EXCLUSIVE instance that is not published in the shared OPEN_DATABASES
         // table. The task may only run while the world is provably closed (MaintenanceGuard refuses a task
